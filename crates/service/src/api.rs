@@ -89,6 +89,7 @@ fn router(app: App) -> Router {
         .route("/projects/{p}/recipe", get(get_recipe).put(put_recipe))
         .route("/projects/{p}/recipe/undo", post(undo))
         .route("/projects/{p}/proposal", get(proposal))
+        .route("/projects/{p}/dekit", get(dekit_import))
         .route("/projects/{p}/folders", get(folders))
         .route("/projects/{p}/worktrees/{w}/start", post(start))
         .route("/projects/{p}/worktrees/{w}/stop", post(stop))
@@ -398,6 +399,20 @@ async fn proposal(AxState(app): AxState<App>, UrlPath(p): UrlPath<String>) -> Re
                 .await
                 .unwrap_or_default();
             Json(r).into_response()
+        }
+        Err(r) => r,
+    }
+}
+
+/// The recipe the project's dekit.yaml gives, to offer it on the recipe page.
+async fn dekit_import(AxState(app): AxState<App>, UrlPath(p): UrlPath<String>) -> Response {
+    match find_project(&app, &p).await {
+        Ok(project) => {
+            let path = project.path.clone();
+            match tokio::task::spawn_blocking(move || crate::dekit::import(&path)).await.ok().flatten() {
+                Some(found) => Json(serde_json::json!({ "recipe": found.recipe, "file": found.file, "skipped": found.skipped })).into_response(),
+                None => error(StatusCode::NOT_FOUND, "not_found", "No dekit task runs in this project"),
+            }
         }
         Err(r) => r,
     }

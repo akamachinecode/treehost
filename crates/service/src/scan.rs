@@ -414,7 +414,107 @@ pub fn propose(root: &Path) -> Recipe {
             });
         }
     }
-    Recipe { steps, actions }
+    let mut recipe = Recipe { steps, actions };
+    add_installs(root, &mut recipe);
+    recipe
+}
+
+/// Makes sure every step that runs through a package manager has an install
+/// before it: one once-step per folder with a lockfile (the field notes'
+/// rule, which also stops installs racing each other). Steps already
+/// waiting for an install are left as they are.
+pub fn add_installs(root: &Path, recipe: &mut Recipe) {
+    let is_install = |s: &Step| matches!(&s.command, Command::Exec { argv } if argv.get(1).is_some_and(|a| a == "install" || a == "i"));
+    let mut added: Vec<(String, StepId)> = recipe
+        .steps
+        .iter()
+        .filter(|s| s.kind == Kind::Once && is_install(s))
+        .map(|s| (s.folder.clone(), s.id.clone()))
+        .collect();
+    let mut new_steps: Vec<Step> = Vec::new();
+    let taken: Vec<String> = recipe
+        .steps
+        .iter()
+        .map(|s| s.id.as_str().to_owned())
+        .chain(recipe.actions.iter().map(|a| a.id.as_str().to_owned()))
+        .collect();
+    let mut needs_of: Vec<(usize, StepId)> = Vec::new();
+    for (i, s) in recipe.steps.iter().enumerate() {
+        if s.kind == Kind::Once && is_install(s) {
+            continue;
+        }
+        let uses_pm = match &s.command {
+            Command::Script { .. } => true,
+            Command::Exec { argv } => argv.first().is_some_and(|p| {
+                matches!(
+                    p.rsplit('/').next(),
+                    Some("pnpm" | "npm" | "yarn" | "bun" | "npx")
+                )
+            }),
+        };
+        if !uses_pm {
+            continue;
+        }
+        // The nearest folder, from the step's up to the root, with a lockfile.
+        let mut folder = Path::new(&s.folder).to_path_buf();
+        let found = loop {
+            if let Some(pm) = package_manager(&root.join(&folder)) {
+                break Some((folder.to_string_lossy().replace('\\', "/"), pm));
+            }
+            if !folder.pop() || folder.as_os_str().is_empty() {
+                break package_manager(root).map(|pm| (".".to_owned(), pm));
+            }
+        };
+        let Some((dir, pm)) = found else { continue };
+        let dir = if dir.is_empty() { ".".to_owned() } else { dir };
+        let id = match added.iter().find(|(f, _)| *f == dir) {
+            Some((_, id)) => id.clone(),
+            None => {
+                let base = if dir == "." {
+                    "install".to_owned()
+                } else {
+                    format!("install-{}", label(dir.rsplit('/').next().unwrap_or(&dir)))
+                };
+                let mut name = base.clone();
+                let mut n = 2;
+                while taken.contains(&name) || added.iter().any(|(_, i)| i.as_str() == name) {
+                    name = format!("{base}-{n}");
+                    n += 1;
+                }
+                let id = StepId::new(name);
+                new_steps.push(Step {
+                    id: id.clone(),
+                    folder: dir.clone(),
+                    command: Command::Exec {
+                        argv: vec![pm.program().into(), "install".into()],
+                    },
+                    kind: Kind::Once,
+                    ready: Ready::Finished,
+                    needs: vec![],
+                    main: false,
+                    port: Port::Auto,
+                    when: When::FilesChanged {
+                        files: vec![pm.lockfile().into()],
+                    },
+                    env: BTreeMap::new(),
+                });
+                added.push((dir.clone(), id.clone()));
+                id
+            }
+        };
+        needs_of.push((i, id));
+    }
+    for (i, id) in needs_of {
+        let s = &mut recipe.steps[i];
+        let already = s.needs.iter().any(|n| added.iter().any(|(_, a)| a == n));
+        if !already && !s.needs.contains(&id) {
+            s.needs.insert(0, id);
+        }
+    }
+    if !new_steps.is_empty() {
+        new_steps.append(&mut recipe.steps);
+        recipe.steps = new_steps;
+    }
 }
 
 /// Folders a step can run in: the root, every package, and folders holding a
@@ -534,6 +634,31 @@ mod tests {
         assert_eq!(ids, vec!["install", "web"]);
         assert!(r.steps[1].main);
         assert_eq!(r.actions.len(), 1);
+    }
+
+    #[test]
+    fn installs_come_before_what_uses_them() {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            d.path(),
+            "web/package.json",
+            r#"{"scripts":{"dev":"vite"}}"#,
+        );
+        write(d.path(), "web/pnpm-lock.yaml", "");
+        let mut r: Recipe = serde_json::from_str(r#"{"steps":[
+            {"id":"web","folder":"web","command":{"type":"script","name":"dev"},"kind":"service","ready":{"type":"address"}},
+            {"id":"db","command":{"type":"exec","argv":["docker","compose","up"]},"kind":"service","ready":{"type":"port"}}]}"#).unwrap();
+        add_installs(d.path(), &mut r);
+        let ids: Vec<&str> = r.steps.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["install-web", "web", "db"]);
+        assert_eq!(r.steps[0].folder, "web");
+        assert_eq!(r.steps[1].needs, vec![StepId::new("install-web")]);
+        assert!(r.steps[2].needs.is_empty());
+        // Twice changes nothing.
+        let before = r.clone();
+        add_installs(d.path(), &mut r);
+        assert_eq!(r, before);
+        assert_eq!(check(&r), vec![]);
     }
 
     #[test]

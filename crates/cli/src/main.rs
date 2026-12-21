@@ -139,6 +139,8 @@ enum RecipeCmd {
     },
     /// Undo the last change.
     Undo,
+    /// Replace the recipe with the tasks dekit runs in this project.
+    ImportDekit,
 }
 
 #[derive(Subcommand)]
@@ -406,7 +408,12 @@ fn preview(
             for l in r["excerpt"].as_array().into_iter().flatten() {
                 eprintln!("  {}", l.as_str().unwrap_or(""));
             }
-            eprintln!("{} is {state}", t.describe());
+            let what = match state {
+                "failed" => "did not start",
+                "blocked" => "did not start: a step it needs failed",
+                _ => "is still starting",
+            };
+            eprintln!("{} {what}", t.describe());
         }
         return Ok(ExitCode::FAILURE);
     }
@@ -480,6 +487,15 @@ fn recipe(home: &Home, what: RecipeCmd, project: Option<String>) -> Result<ExitC
         }
         RecipeCmd::Apply { file } => {
             let r = c.put(&base, &json!({ "recipe": read(&file)?, "dry_run": false }))?;
+            Ok(report(&r))
+        }
+        RecipeCmd::ImportDekit => {
+            let found = c.get(&format!("/api/projects/{p}/dekit"))?;
+            let mut recipe = found["recipe"].clone();
+            let current = c.get(&base)?;
+            recipe["actions"] = current["actions"].clone();
+            println!("From {}", found["file"].as_str().unwrap_or(""));
+            let r = c.put(&base, &json!({ "recipe": recipe, "dry_run": false }))?;
             Ok(report(&r))
         }
         RecipeCmd::Undo => {

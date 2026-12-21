@@ -707,7 +707,16 @@ impl Sup {
                         ..Default::default()
                     };
                     let proposal = scan::propose(&main);
-                    if !proposal.steps.is_empty() || !proposal.actions.is_empty() {
+                    // What dekit already runs comes first; the repository adds its actions.
+                    if let Some(found) = crate::dekit::import(&main) {
+                        let mut imported = found.recipe;
+                        imported.actions = proposal.actions;
+                        let mut summary = format!("Imported from {}", found.file.display());
+                        if !found.skipped.is_empty() {
+                            summary.push_str(&format!("; left out {}", found.skipped.join(", ")));
+                        }
+                        f.change_recipe(imported, "Portplane", summary);
+                    } else if !proposal.steps.is_empty() || !proposal.actions.is_empty() {
                         f.change_recipe(
                             proposal,
                             "Portplane",
@@ -951,9 +960,6 @@ impl Sup {
         let (pid, wkey) = self.find_wt(project, worktree)?;
         let p = &self.projects[&pid];
         let recipe = p.file.recipe.clone();
-        if let Some(problem) = check(&recipe).first() {
-            return Err(Refusal::invalid(problem.message()));
-        }
         let targets = match targets {
             Some(t) if !t.is_empty() => {
                 if let Some(bad) = t.iter().find(|s| recipe.step(s).is_none()) {
@@ -966,8 +972,14 @@ impl Sup {
                 None => return Err(Refusal::invalid("The recipe has no services yet")),
             },
         };
-        let plan = order::plan(&recipe, &targets)
-            .map_err(|c| Refusal::invalid(format!("Loop: {:?}", c.0)))?;
+        let plan = order::plan(&recipe, &targets).map_err(|c| {
+            Refusal::invalid(portplane_core::Problem::Loop { steps: c.0 }.message())
+        })?;
+        // Only problems with what is about to start stop it.
+        let planned: Vec<StepId> = plan.iter().flatten().cloned().collect();
+        if let Some(problem) = check(&recipe).into_iter().find(|p| p.blocks(&planned)) {
+            return Err(Refusal::invalid(problem.message()));
+        }
         let fresh = !self
             .instances
             .iter()
@@ -1380,9 +1392,34 @@ impl Sup {
             .filter_map(|(_, i)| i.port)
             .collect();
         let previous = self.instances.get(key).and_then(|i| i.port);
-        let port = match (step.kind, step.port) {
+        let script = match &step.command {
+            Command::Script { name } => {
+                scan::package(&wt_path, &step.folder).and_then(|pk| pk.scripts.get(name).cloned())
+            }
+            Command::Exec { .. } => None,
+        };
+        // A port written into the script or the command wins over any PORT
+        // (field notes), so it is the port to check and to route to.
+        let written = match &step.command {
+            Command::Script { .. } => script.as_deref().and_then(launch::hardcoded_port),
+            Command::Exec { argv } => launch::hardcoded_port(&argv.join(" ")),
+        };
+        let wanted = match (step.port, written) {
+            (Port::Auto, Some(p)) => Port::Fixed(p),
+            (p, _) => p,
+        };
+        let port = match (step.kind, wanted) {
             (Kind::Once, _) => None,
             (Kind::Service, Port::Fixed(port)) => {
+                // Another step of ours on this port is a clash, not a shared service.
+                let clash = self.instances.iter().find(|(k, i)| {
+                    k.0 == key.0 && k.2 != key.2 && i.state.is_active() && i.port == Some(port)
+                });
+                if let Some((k, _)) = clash {
+                    let msg = format!("Port {port} is in use by {}", k.2);
+                    self.apply(key, &Event::SpawnFailed(msg));
+                    return;
+                }
                 if procs::port_in_use(port) {
                     // Already answering: a shared database, or one started by hand.
                     if let Some(i) = self.instances.get_mut(key) {
@@ -1409,12 +1446,6 @@ impl Sup {
             }
         };
 
-        let script = match &step.command {
-            Command::Script { name } => {
-                scan::package(&wt_path, &step.folder).and_then(|pk| pk.scripts.get(name).cloned())
-            }
-            Command::Exec { .. } => None,
-        };
         let mut argv = launch::argv(&step.command, pm, script.as_deref(), port);
         if uses_mise(&wt_path, &cwd, &self.base_env) {
             argv.splice(

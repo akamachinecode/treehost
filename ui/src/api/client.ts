@@ -63,6 +63,7 @@ export const api = {
   undo: (p: string, change?: number) =>
     call<void>("POST", `/api/projects/${encodeURIComponent(p)}/recipe/undo`, change === undefined ? {} : { change }),
   proposal: (p: string) => call<Recipe>("GET", `/api/projects/${encodeURIComponent(p)}/proposal`),
+  dekit: (p: string) => call<{ recipe: Recipe; file: string }>("GET", `/api/projects/${encodeURIComponent(p)}/dekit`),
   folders: (p: string) => call<FolderView[]>("GET", `/api/projects/${encodeURIComponent(p)}/folders`),
   start: (p: string, w: string, steps?: StepId[], all = false) =>
     call<void>("POST", `${wt(p, w)}/start`, steps ? { steps } : { all }),

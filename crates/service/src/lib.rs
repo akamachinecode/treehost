@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod ca;
+pub mod dekit;
 pub mod git;
 pub mod home;
 pub mod logs;

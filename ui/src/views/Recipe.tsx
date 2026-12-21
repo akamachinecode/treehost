@@ -28,6 +28,7 @@ export function RecipePage({ project }: { project: ProjectView }) {
   const [sel, setSel] = useState<Selection>(() => (project.recipe.steps[0] ? { kind: "step", id: project.recipe.steps[0].id } : null));
   const [folders, setFolders] = useState<FolderView[]>([]);
   const [proposal, setProposal] = useState<Recipe | null>(null);
+  const [dekit, setDekit] = useState<{ recipe: Recipe; file: string } | null>(null);
   const seq = useRef(0);
   const pending = useRef(false);
   const pm = project.package_manager ?? "npm";
@@ -40,6 +41,7 @@ export function RecipePage({ project }: { project: ProjectView }) {
   useEffect(() => {
     void api.folders(project.id).then(setFolders, () => undefined);
     void api.proposal(project.id).then(setProposal, () => undefined);
+    void api.dekit(project.id).then(setDekit, () => setDekit(null));
   }, [project.id]);
 
   const save = (next: Recipe, nextSel: Selection = sel) => {
@@ -112,6 +114,17 @@ export function RecipePage({ project }: { project: ProjectView }) {
           )}
         </Menu>
       </div>
+
+      {dekit && JSON.stringify(dekit.recipe.steps) !== JSON.stringify(draft.steps) ? (
+        <div className="suggest" style={{ marginTop: 0, marginBottom: 16 }}>
+          <span>
+            Your <span className="mono">{dekit.file}</span> runs {dekit.recipe.steps.length} task{dekit.recipe.steps.length === 1 ? "" : "s"} in this project.
+          </span>
+          <button className="btn small" onClick={() => save({ steps: dekit.recipe.steps, actions: draft.actions }, dekit.recipe.steps[0] ? { kind: "step", id: dekit.recipe.steps[0].id } : null)}>
+            Use them as the recipe
+          </button>
+        </div>
+      ) : null}
 
       {problems.length > 0 ? (
         <div className="problems" role="alert">

@@ -88,6 +88,37 @@ pub enum Problem {
 }
 
 impl Problem {
+    /// The steps or actions the problem is about.
+    pub fn steps(&self) -> Vec<&StepId> {
+        match self {
+            Problem::BadName { .. } => Vec::new(),
+            Problem::Duplicate { name } => vec![name],
+            Problem::UnknownNeed { who, .. }
+            | Problem::BadFolder { who, .. }
+            | Problem::EmptyCommand { who } => vec![who],
+            Problem::Loop { steps }
+            | Problem::TwoMains { steps }
+            | Problem::PortTaken { steps, .. } => steps.iter().collect(),
+            Problem::MainOnOnce { step }
+            | Problem::ServiceReadyWhenFinished { step }
+            | Problem::OnceReadyOnAddress { step }
+            | Problem::EmptyOutputText { step }
+            | Problem::MisplacedSetting { step } => vec![step],
+        }
+    }
+
+    /// Whether the problem stops starting `steps` together. Two services on
+    /// one fixed port can live in a recipe as alternatives, as long as they
+    /// never start together.
+    pub fn blocks(&self, steps: &[StepId]) -> bool {
+        let involved = self.steps();
+        match self {
+            Problem::BadName { name } => steps.iter().any(|s| s.as_str() == name),
+            Problem::PortTaken { .. } => involved.iter().filter(|s| steps.contains(s)).count() > 1,
+            _ => involved.iter().any(|s| steps.contains(s)),
+        }
+    }
+
     /// A sentence for the window, in English like the rest of the UI.
     pub fn message(&self) -> String {
         match self {
@@ -403,6 +434,21 @@ mod tests {
             actions: vec![],
         };
         assert_eq!(codes(&r), vec!["two_mains", "port_taken"]);
+    }
+
+    #[test]
+    fn problems_block_only_what_they_touch() {
+        let p = Problem::PortTaken {
+            port: 3000,
+            steps: vec!["app".into(), "app-prod".into()],
+        };
+        assert!(!p.blocks(&["app".into(), "api".into()]));
+        assert!(p.blocks(&["app".into(), "app-prod".into()]));
+        let l = Problem::Loop {
+            steps: vec!["a".into(), "b".into(), "a".into()],
+        };
+        assert!(l.blocks(&["b".into()]));
+        assert!(!l.blocks(&["c".into()]));
     }
 
     #[test]

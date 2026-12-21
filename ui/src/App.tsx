@@ -53,7 +53,7 @@ export function App() {
   // Home goes to the first project with something running, else the first.
   useEffect(() => {
     if (route.page === "home" && projects.length > 0) {
-      const busy = projects.find((p) => p.worktrees.some((w) => w.summary !== "off")) ?? projects[0];
+      const busy = projects.find((p) => p.worktrees.some((w) => w.summary !== "off")) ?? projects.find((p) => p.recipe.steps.length > 0) ?? projects[0];
       location.replace(href({ page: "project", project: busy.label, tab: "worktrees" }));
     }
   }, [route.page, projects]);
@@ -74,6 +74,27 @@ export function App() {
   const running = (id: string) => projects.find((p) => p.id === id)?.worktrees.filter((w) => w.summary === "running" || w.summary === "starting").length ?? 0;
   const failed = (id: string) => projects.find((p) => p.id === id)?.worktrees.some((w) => w.summary === "failed") ?? false;
   const current = route.page === "project" ? projects.find((p) => p.label === route.project || p.id === route.project) : undefined;
+  // Repositories Portplane has no steps for (dotfiles, notes…) wait folded at the end.
+  const withRecipe = projects.filter((p) => p.recipe.steps.length > 0);
+  const others = projects.filter((p) => p.recipe.steps.length === 0);
+  const item = (p: (typeof projects)[number]) => {
+    const n = running(p.id);
+    return (
+      <a key={p.id} className="nav" href={href({ page: "project", project: p.label, tab: "worktrees" })} aria-current={current?.id === p.id ? "page" : undefined}>
+        <span className="icon-tile">{initials(p.label)}</span>
+        <span>{p.label}</span>
+        {failed(p.id) ? (
+          <span className="count">
+            <Dot tone="bad" label="something failed" />
+          </span>
+        ) : n > 0 ? (
+          <span className="count">
+            <Dot tone="on" /> {n}
+          </span>
+        ) : null}
+      </a>
+    );
+  };
 
   let body;
   if (route.page === "agents") body = <AgentsPage />;
@@ -85,25 +106,17 @@ export function App() {
     <div className="app">
       <nav className="sidebar" aria-label="Portplane">
         <div className="sidebar-group">Projects</div>
-        {projects.map((p) => {
-          const n = running(p.id);
-          return (
-            <a key={p.id} className="nav" href={href({ page: "project", project: p.label, tab: "worktrees" })} aria-current={current?.id === p.id ? "page" : undefined}>
-              <span className="icon-tile">{initials(p.label)}</span>
-              <span>{p.label}</span>
-              {failed(p.id) ? (
-                <span className="count">
-                  <Dot tone="bad" label="something failed" />
-                </span>
-              ) : n > 0 ? (
-                <span className="count">
-                  <Dot tone="on" /> {n}
-                </span>
-              ) : null}
-            </a>
-          );
-        })}
+        {withRecipe.map(item)}
         {projects.length === 0 ? <p className="sidebar-group">None yet</p> : null}
+        {others.length > 0 ? (
+          <details className="sidebar-more" open={others.some((p) => p.id === current?.id)}>
+            <summary className="nav">
+              <span className="icon-tile">+</span>
+              {others.length} more without a recipe
+            </summary>
+            {others.map(item)}
+          </details>
+        ) : null}
         <div className="sidebar-group">Agents</div>
         <a className="nav" href="#/agents" aria-current={route.page === "agents" ? "page" : undefined}>
           <span className="icon-tile">
