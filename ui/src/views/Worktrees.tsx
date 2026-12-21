@@ -90,7 +90,11 @@ function WorktreeRow({
       await api.start(project.id, w.key);
       // Opened once ready: the proxy shows a starting page when it runs; without it, wait here.
       const url = await waitForUrl(project.id, w.key);
-      if (tab && url) tab.location.href = url;
+      if (url) {
+        // In the desktop app there is no blank tab to fill: open the address itself.
+        if (tab) tab.location.href = url;
+        else window.open(url, "_blank");
+      }
     });
   };
 
