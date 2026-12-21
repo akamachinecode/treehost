@@ -1,9 +1,9 @@
-//! The example recipe of ADR-0033, end to end through the public API.
+//! The example recipe of ADR-0001, end to end through the public API.
 
-use portplane_core::address::{host, unique_labels};
-use portplane_core::launch::{PackageManager, argv};
-use portplane_core::order::{columns, plan};
-use portplane_core::{Port, Recipe, StepId, check};
+use treehost_core::address::{host, unique_labels};
+use treehost_core::launch::{PackageManager, argv};
+use treehost_core::order::{columns, plan};
+use treehost_core::{Port, Recipe, StepId, check};
 
 fn shop() -> Recipe {
     serde_json::from_str(include_str!("fixtures/shop.json")).expect("the fixture parses")

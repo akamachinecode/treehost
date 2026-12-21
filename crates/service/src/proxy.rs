@@ -1,5 +1,5 @@
 //! The proxy: `https://<step>.<worktree>.<project>.localhost` for every
-//! worktree, with Portplane's own certificates (ADR-0033).
+//! worktree, with Treehost's own certificates (ADR-0001).
 //!
 //! An address whose app is off starts it. A browser gets a page that shows
 //! the steps coming up and reloads into the app; other requests wait until
@@ -20,24 +20,24 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
-use portplane_core::State;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
+use treehost_core::State;
 
 type Body = BoxBody<Bytes, hyper::Error>;
 
 /// Ports tried when the one in the settings cannot be used: 443 needs a
-/// permission on Linux that `portplane trust` gives.
+/// permission on Linux that `treehost trust` gives.
 const FALLBACK_PORTS: &[u16] = &[8443, 9443, 10443];
 /// How long a request that is not a page load waits for its app.
 const HOLD: Duration = Duration::from_secs(60);
 /// The path the starting page asks about its app.
-const STATUS_PATH: &str = "/.well-known/portplane/status";
-const START_PATH: &str = "/.well-known/portplane/start";
+const STATUS_PATH: &str = "/.well-known/treehost/status";
+const START_PATH: &str = "/.well-known/treehost/start";
 
 struct Shared {
     sup: Handle,
@@ -104,7 +104,7 @@ pub async fn run(home: Home, sup: Handle, api_port: u16) {
                     Ok((actual, tasks)) => {
                         tracing::info!(port = actual, "proxy listening");
                         let problem = (actual != port).then(|| {
-                            format!("Port {port} needs a permission this system does not give yet; addresses use port {actual}. Run “portplane trust” once to fix it.")
+                            format!("Port {port} needs a permission this system does not give yet; addresses use port {actual}. Run “treehost trust” once to fix it.")
                         });
                         sup.set_proxy(ProxyView {
                             running: true,
@@ -232,7 +232,7 @@ fn host_of(req: &Request<Incoming>) -> String {
 
 async fn handle(shared: Arc<Shared>, req: Request<Incoming>, peer: SocketAddr) -> Response<Body> {
     let host = host_of(&req);
-    if host == "portplane.localhost" {
+    if host == "treehost.localhost" {
         return forward(&shared, req, shared.api_port, peer).await;
     }
     shared.sup.touch(&host);
@@ -441,7 +441,7 @@ async fn status(shared: &Shared, route: &Route) -> Response<Body> {
     let Some(w) = p.worktrees.iter().find(|w| w.key == route.worktree) else {
         return text(StatusCode::NOT_FOUND, "gone");
     };
-    let needed = portplane_core::order::plan(&p.recipe, std::slice::from_ref(&route.step))
+    let needed = treehost_core::order::plan(&p.recipe, std::slice::from_ref(&route.step))
         .unwrap_or_default();
     let steps: Vec<serde_json::Value> = needed
         .iter()
@@ -490,7 +490,7 @@ async fn unknown(shared: &Shared, host: &str) -> Response<Body> {
         }
     }
     let body = format!(
-        "<h1>No app at {}</h1><p>Portplane serves these addresses:</p><ul>{items}</ul><p><a href=\"https://portplane.localhost{}\">Open Portplane</a></p>",
+        "<h1>No app at {}</h1><p>Treehost serves these addresses:</p><ul>{items}</ul><p><a href=\"https://treehost.localhost{}\">Open Treehost</a></p>",
         esc(host),
         port_suffix(shared.port)
     );

@@ -64,7 +64,7 @@ export function App() {
         <aside className="sidebar" />
         <main className="main">
           <div className="page narrow">
-            <p className="muted">{connected ? "Loading…" : "Connecting to Portplane’s service…"}</p>
+            <p className="muted">{connected ? "Loading…" : "Connecting to Treehost’s service…"}</p>
           </div>
         </main>
       </div>
@@ -74,7 +74,7 @@ export function App() {
   const running = (id: string) => projects.find((p) => p.id === id)?.worktrees.filter((w) => w.summary === "running" || w.summary === "starting").length ?? 0;
   const failed = (id: string) => projects.find((p) => p.id === id)?.worktrees.some((w) => w.summary === "failed") ?? false;
   const current = route.page === "project" ? projects.find((p) => p.label === route.project || p.id === route.project) : undefined;
-  // Repositories Portplane has no steps for (dotfiles, notes…) wait folded at the end.
+  // Repositories Treehost has no steps for (dotfiles, notes…) wait folded at the end.
   const withRecipe = projects.filter((p) => p.recipe.steps.length > 0);
   const others = projects.filter((p) => p.recipe.steps.length === 0);
   const item = (p: (typeof projects)[number]) => {
@@ -104,7 +104,7 @@ export function App() {
 
   return (
     <div className="app">
-      <nav className="sidebar" aria-label="Portplane">
+      <nav className="sidebar" aria-label="Treehost">
         <div className="sidebar-group">Projects</div>
         {withRecipe.map(item)}
         {projects.length === 0 ? <p className="sidebar-group">None yet</p> : null}
@@ -136,7 +136,7 @@ export function App() {
         {!connected ? (
           <div className="page" style={{ paddingBottom: 0 }}>
             <div className="banner" role="status">
-              Reconnecting to Portplane’s service… Your apps keep running.
+              Reconnecting to Treehost’s service… Your apps keep running.
             </div>
           </div>
         ) : null}

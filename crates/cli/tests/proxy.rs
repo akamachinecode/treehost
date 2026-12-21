@@ -1,8 +1,8 @@
-//! End to end through the proxy (ADR-0033 stage 4), with curl as the client:
-//! certificates from Portplane's authority, an address that starts its app,
+//! End to end through the proxy (ADR-0001), with curl as the client:
+//! certificates from Treehost's authority, an address that starts its app,
 //! requests held while it starts, the starting page for browsers, sibling
 //! addresses in the environment, HTTP/2, WebSockets, unknown hosts and
-//! Portplane's own address.
+//! Treehost's own address.
 
 #![cfg(unix)]
 
@@ -58,11 +58,11 @@ fn agent() -> ureq::Agent {
 impl Service {
     fn start(home: &Path) -> Service {
         let port = free_port();
-        let child = Command::new(env!("CARGO_BIN_EXE_portplane"))
+        let child = Command::new(env!("CARGO_BIN_EXE_treehost"))
             .args(["service", "--port", &port.to_string()])
-            .env("PORTPLANE_HOME", home)
-            .env("PORTPLANE_LOGIN_SHELL", "0")
-            .env("PORTPLANE_IDLE_SECONDS", "6")
+            .env("TREEHOST_HOME", home)
+            .env("TREEHOST_LOGIN_SHELL", "0")
+            .env("TREEHOST_IDLE_SECONDS", "6")
             .stderr(std::fs::File::create(home.join("service.log")).unwrap())
             .spawn()
             .unwrap();
@@ -87,7 +87,7 @@ impl Service {
     fn state(&self) -> Option<Value> {
         let mut r = agent()
             .get(&format!("http://127.0.0.1:{}/api/state", self.port))
-            .header("X-Portplane-Token", &self.token)
+            .header("X-Treehost-Token", &self.token)
             .call()
             .ok()?;
         r.body_mut().read_json().ok()
@@ -96,7 +96,7 @@ impl Service {
     fn put(&self, path: &str, body: Value) -> Value {
         let mut r = agent()
             .put(&format!("http://127.0.0.1:{}{path}", self.port))
-            .header("X-Portplane-Token", &self.token)
+            .header("X-Treehost-Token", &self.token)
             .send_json(body)
             .unwrap();
         r.body_mut().read_json().unwrap_or(Value::Null)
@@ -240,7 +240,7 @@ fn addresses_that_always_work() {
     loop {
         let s = curl(
             &ca,
-            &format!("https://redesign.shop.localhost:{p}/.well-known/portplane/status"),
+            &format!("https://redesign.shop.localhost:{p}/.well-known/treehost/status"),
             &[],
         );
         let v: Value = serde_json::from_str(&s.body).unwrap_or(Value::Null);
@@ -296,14 +296,14 @@ fn addresses_that_always_work() {
     );
     assert_eq!(r.status, 101, "{}", r.body);
 
-    // Unknown hosts list what exists; Portplane's address serves the window.
+    // Unknown hosts list what exists; Treehost's address serves the window.
     let r = curl(&ca, &format!("https://nothing.localhost:{p}/"), &[]);
     assert_eq!(r.status, 404);
     assert!(r.body.contains("redesign.shop.localhost"), "{}", r.body);
     let r = curl(
         &ca,
-        &format!("https://portplane.localhost:{p}/api/info"),
-        &["-H", &format!("X-Portplane-Token: {}", svc.token)],
+        &format!("https://treehost.localhost:{p}/api/info"),
+        &["-H", &format!("X-Treehost-Token: {}", svc.token)],
     );
     assert_eq!(r.status, 200, "{}", r.body);
 
@@ -313,7 +313,7 @@ fn addresses_that_always_work() {
             "http://127.0.0.1:{}/api/projects/{project}/worktrees/redesign/keep",
             svc.port
         ))
-        .header("X-Portplane-Token", &svc.token)
+        .header("X-Treehost-Token", &svc.token)
         .send_json(json!({ "keep": true }))
         .unwrap();
     let quiet = Instant::now();
@@ -351,7 +351,7 @@ fn addresses_that_always_work() {
                 "http://127.0.0.1:{}/api/projects/{project}/worktrees/{w}/stop",
                 svc.port
             ))
-            .header("X-Portplane-Token", &svc.token)
+            .header("X-Treehost-Token", &svc.token)
             .send_json(json!({}))
             .unwrap();
     }

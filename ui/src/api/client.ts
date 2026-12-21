@@ -16,7 +16,7 @@ import type {
 } from "./types";
 
 function token(): string {
-  const meta = document.querySelector('meta[name="portplane-token"]');
+  const meta = document.querySelector('meta[name="treehost-token"]');
   return meta?.getAttribute("content") ?? "";
 }
 
@@ -34,8 +34,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   const res = await fetch(path, {
     method,
     headers: {
-      "X-Portplane-Token": token(),
-      "X-Portplane-Client": "you",
+      "X-Treehost-Token": token(),
+      "X-Treehost-Client": "you",
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),

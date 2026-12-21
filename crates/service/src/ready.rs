@@ -28,7 +28,7 @@ pub async fn http(port: u16, path: Option<&str>) -> bool {
 async fn status(port: u16, path: &str) -> Option<u16> {
     let mut s = TcpStream::connect(("127.0.0.1", port)).await.ok()?;
     let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: localhost\r\nUser-Agent: portplane-ready\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nUser-Agent: treehost-ready\r\nAccept: */*\r\nConnection: close\r\n\r\n"
     );
     s.write_all(req.as_bytes()).await.ok()?;
     let mut buf = [0u8; 64];

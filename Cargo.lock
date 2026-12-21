@@ -3013,76 +3013,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "portplane"
-version = "0.0.0"
-dependencies = [
- "clap",
- "dirs 7.0.0",
- "portplane-core",
- "portplane-service",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "ureq",
-]
-
-[[package]]
-name = "portplane-app"
-version = "0.0.0"
-dependencies = [
- "portplane-service",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-notification",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
- "ureq",
-]
-
-[[package]]
-name = "portplane-core"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "portplane-service"
-version = "0.0.0"
-dependencies = [
- "axum",
- "bytes",
- "dirs 7.0.0",
- "http-body-util",
- "hyper",
- "hyper-util",
- "mime_guess",
- "nix 0.32.0",
- "portplane-core",
- "rand",
- "rcgen",
- "rust-embed",
- "rustls",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "sysinfo",
- "tempfile",
- "time",
- "tokio",
- "tokio-rustls",
- "tokio-stream",
- "tracing",
- "ureq",
-]
-
-[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4631,6 +4561,76 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "treehost"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "dirs 7.0.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "treehost-core",
+ "treehost-service",
+ "ureq",
+]
+
+[[package]]
+name = "treehost-app"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-notification",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "treehost-service",
+ "ureq",
+]
+
+[[package]]
+name = "treehost-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "treehost-service"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "dirs 7.0.0",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "mime_guess",
+ "nix 0.32.0",
+ "rand",
+ "rcgen",
+ "rust-embed",
+ "rustls",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sysinfo",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+ "tracing",
+ "treehost-core",
+ "ureq",
 ]
 
 [[package]]

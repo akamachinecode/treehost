@@ -53,22 +53,22 @@ async function freePort(): Promise<number> {
 }
 
 export async function startService(opts: { folders: boolean }): Promise<Service> {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "portplane-ui-")));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "treehost-ui-")));
   const home = join(root, "home");
   mkdirSync(home, { recursive: true });
   const repo = makeRepo(root);
   writeFileSync(join(home, "settings.json"), JSON.stringify({ folders: opts.folders ? [join(root, "projects")] : [], proxy: false }));
   const port = await freePort();
-  const bin = resolve(import.meta.dirname, "../../target/debug/portplane");
+  const bin = resolve(import.meta.dirname, "../../target/debug/treehost");
   const child: ChildProcess = spawn(bin, ["service", "--port", String(port)], {
-    env: { ...process.env, PORTPLANE_HOME: home, PORTPLANE_LOGIN_SHELL: "0", RUST_LOG: "warn" },
+    env: { ...process.env, TREEHOST_HOME: home, TREEHOST_LOGIN_SHELL: "0", RUST_LOG: "warn" },
     stdio: "ignore",
   });
   const url = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 100; i++) {
     try {
       const token = readFileSync(join(home, "token"), "utf8").trim();
-      const r = await fetch(`${url}/api/info`, { headers: { "X-Portplane-Token": token } });
+      const r = await fetch(`${url}/api/info`, { headers: { "X-Treehost-Token": token } });
       if (r.ok) {
         return {
           url,
@@ -78,10 +78,10 @@ export async function startService(opts: { folders: boolean }): Promise<Service>
           token,
           stop: () => {
             // Stop the apps first, then the service.
-            void fetch(`${url}/api/state`, { headers: { "X-Portplane-Token": token } })
+            void fetch(`${url}/api/state`, { headers: { "X-Treehost-Token": token } })
               .then((r) => r.json())
               .then(async (s: { projects: { id: string; worktrees: { key: string }[] }[] }) => {
-                for (const p of s.projects) for (const w of p.worktrees) await fetch(`${url}/api/projects/${p.id}/worktrees/${w.key}/stop`, { method: "POST", headers: { "X-Portplane-Token": token } });
+                for (const p of s.projects) for (const w of p.worktrees) await fetch(`${url}/api/projects/${p.id}/worktrees/${w.key}/stop`, { method: "POST", headers: { "X-Treehost-Token": token } });
               })
               .finally(() => setTimeout(() => child.kill(), 1500));
           },

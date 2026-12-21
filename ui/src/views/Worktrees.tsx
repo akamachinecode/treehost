@@ -19,7 +19,7 @@ export function Worktrees({ project }: { project: ProjectView }) {
     return (
       <div className="empty" style={{ marginTop: 32 }}>
         <h1>How does {project.label} start?</h1>
-        <p className="muted">Portplane didn’t find an app to run in this repository. Add its steps in the recipe, once, and every worktree gets an address.</p>
+        <p className="muted">Treehost didn’t find an app to run in this repository. Add its steps in the recipe, once, and every worktree gets an address.</p>
         <a className="btn primary" href={href({ page: "project", project: project.label, tab: "recipe" })}>
           Set up the recipe
         </a>

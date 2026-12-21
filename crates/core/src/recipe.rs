@@ -143,7 +143,7 @@ pub struct Action {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
     /// A script of the folder's `package.json`, run with the project's package
-    /// manager. Portplane adds the port flags the framework needs.
+    /// manager. Treehost adds the port flags the framework needs.
     Script {
         /// The script's name, such as `dev`.
         name: String,
@@ -192,7 +192,7 @@ pub enum Ready {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Port {
-    /// Portplane picks a free one and passes it as `PORT` and, for frameworks
+    /// Treehost picks a free one and passes it as `PORT` and, for frameworks
     /// that ignore `PORT`, as a flag.
     #[default]
     Auto,

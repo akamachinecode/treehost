@@ -1,11 +1,11 @@
 //! Talks to the service's API, starting the service first when it is not
 //! running, and works out which worktree a command means.
 
-use portplane_service::api::ServiceFile;
-use portplane_service::home::Home;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use treehost_service::api::ServiceFile;
+use treehost_service::home::Home;
 
 /// A connection to the running service.
 pub struct Client {
@@ -55,7 +55,7 @@ impl Client {
             }
         }
         Err(format!(
-            "Portplane's service did not start. See {}",
+            "Treehost's service did not start. See {}",
             home.root().join("service.log").display()
         ))
     }
@@ -88,7 +88,7 @@ impl Client {
                 .send_json(b.cloned().unwrap_or(Value::Null)),
             _ => unreachable!(),
         };
-        let mut res = res.map_err(|e| format!("Could not reach Portplane's service: {e}"))?;
+        let mut res = res.map_err(|e| format!("Could not reach Treehost's service: {e}"))?;
         let status = res.status().as_u16();
         let text = res.body_mut().read_to_string().unwrap_or_default();
         let value: Value = if text.trim().is_empty() {
@@ -110,16 +110,16 @@ impl Client {
         &self,
         r: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
     ) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
-        r.header("X-Portplane-Token", &self.token)
-            .header("X-Portplane-Client", &self.who)
+        r.header("X-Treehost-Token", &self.token)
+            .header("X-Treehost-Client", &self.who)
     }
 
     fn req_body(
         &self,
         r: ureq::RequestBuilder<ureq::typestate::WithBody>,
     ) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
-        r.header("X-Portplane-Token", &self.token)
-            .header("X-Portplane-Client", &self.who)
+        r.header("X-Treehost-Token", &self.token)
+            .header("X-Treehost-Client", &self.who)
     }
 
     /// GET.
@@ -189,7 +189,7 @@ pub fn resolve(
     };
     let main_of = |p: &Value| pick(p, "main");
     match arg {
-        None => here.ok_or_else(|| "This folder is not in a worktree Portplane knows. Name one, as project/worktree, or add its folder: portplane folders add <folder>".to_owned()),
+        None => here.ok_or_else(|| "This folder is not in a worktree Treehost knows. Name one, as project/worktree, or add its folder: treehost folders add <folder>".to_owned()),
         Some(a) => {
             if let Some((p, w)) = a.split_once('/') {
                 let proj = projects.iter().find(|x| x["label"] == p).ok_or_else(|| format!("No project “{p}”"))?;
@@ -211,7 +211,7 @@ pub fn resolve(
     }
 }
 
-/// Starts `portplane service` in the background, detached from this terminal.
+/// Starts `treehost service` in the background, detached from this terminal.
 fn start_service(home: &Home) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(home.root()).map_err(|e| e.to_string())?;
@@ -223,7 +223,7 @@ fn start_service(home: &Home) -> Result<(), String> {
     let err = log.try_clone().map_err(|e| e.to_string())?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("service")
-        .env("PORTPLANE_HOME", home.root())
+        .env("TREEHOST_HOME", home.root())
         .stdin(std::process::Stdio::null())
         .stdout(log)
         .stderr(err);
@@ -238,8 +238,8 @@ fn start_service(home: &Home) -> Result<(), String> {
         cmd.creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000);
     }
     cmd.spawn()
-        .map_err(|e| format!("Could not start Portplane's service: {e}"))?;
-    eprintln!("Started Portplane's service");
+        .map_err(|e| format!("Could not start Treehost's service: {e}"))?;
+    eprintln!("Started Treehost's service");
     Ok(())
 }
 

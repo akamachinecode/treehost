@@ -1,20 +1,19 @@
-//! Imports a project's tasks from dekit, so moving to Portplane keeps what
-//! already works (ADR-0034 stage 7).
+//! Imports a project's tasks from dekit, so moving to Treehost keeps what
+//! already works (ADR-0002).
 //!
 //! It reads `dekit.yaml` files from the project's folder and its parents
 //! (one file at `~/Repos` often holds every project), with their `load:`
-//! fragments, the way the first app's reader did (ADR-0006). Values written
-//! with `!js` cannot be read and are skipped. Tasks inside the project's main
-//! checkout become steps: the `portless` wrapper is dropped, `pnpm run x`
+//! fragments. Values written with `!js` cannot be read and are skipped. Tasks
+//! inside the project's main checkout become steps: the `portless` wrapper is dropped, `pnpm run x`
 //! becomes the script `x`, and ports written into commands or ready checks
 //! become fixed ports.
 
-use portplane_core::address::unique_labels;
-use portplane_core::launch::hardcoded_port;
-use portplane_core::{Command, Kind, Port, Ready, Recipe, Step, StepId, When};
 use serde_yaml_ng::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use treehost_core::address::unique_labels;
+use treehost_core::launch::hardcoded_port;
+use treehost_core::{Command, Kind, Port, Ready, Recipe, Step, StepId, When};
 
 /// A task as declared in dekit.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -389,6 +388,7 @@ fn unwrap(argv: &[String]) -> Unwrapped {
             }
             argv.get(i..).map(<[String]>::to_vec).unwrap_or_default()
         }
+        // Portplane, the app before Treehost, wrote this wrapper into its tasks.
         "portplane" if argv.get(1).map(String::as_str) == Some("port-exec") => {
             let start = if argv.get(2).map(String::as_str) == Some("--") {
                 3
@@ -574,7 +574,7 @@ pub fn recipe_of(main: &Path, tasks: &[Task]) -> (Recipe, Vec<String>) {
             .env
             .iter()
             .filter(|(k, _)| {
-                !portplane_core::launch::is_agent_variable(k)
+                !treehost_core::launch::is_agent_variable(k)
                     && !matches!(k.as_str(), "PORT" | "HOST" | "PORTLESS_URL")
             })
             .map(|(k, v)| (k.clone(), Some(v.clone())))
@@ -627,7 +627,7 @@ pub fn recipe_of(main: &Path, tasks: &[Task]) -> (Recipe, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use portplane_core::check;
+    use treehost_core::check;
 
     fn write(root: &Path, path: &str, text: &str) {
         let p = root.join(path);

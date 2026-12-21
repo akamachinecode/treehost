@@ -2,18 +2,18 @@
 //!
 //! A service started by launchd or systemd has a short `PATH`, without the
 //! user's Node, pnpm or mise. Reading the login shell's environment gives every
-//! step the same tools the user has in a terminal, whoever started Portplane.
+//! step the same tools the user has in a terminal, whoever started Treehost.
 
 use std::collections::BTreeMap;
 
 #[cfg_attr(not(unix), allow(dead_code))]
-const MARK: &str = "__PORTPLANE_ENV__";
+const MARK: &str = "__TREEHOST_ENV__";
 
 /// The login shell's environment, or this process's own when the shell cannot
-/// be read in a few seconds or `PORTPLANE_LOGIN_SHELL=0` (tests).
+/// be read in a few seconds or `TREEHOST_LOGIN_SHELL=0` (tests).
 pub async fn login_environment() -> BTreeMap<String, String> {
     let own: BTreeMap<String, String> = std::env::vars().collect();
-    if std::env::var("PORTPLANE_LOGIN_SHELL").is_ok_and(|v| v == "0") {
+    if std::env::var("TREEHOST_LOGIN_SHELL").is_ok_and(|v| v == "0") {
         return own;
     }
     #[cfg(unix)]
@@ -55,7 +55,7 @@ mod tests {
 
     #[test]
     fn parses_after_the_mark() {
-        let out = b"motd noise\n__PORTPLANE_ENV__PATH=/bin:/usr/bin\0HOME=/h\0X=a=b\0";
+        let out = b"motd noise\n__TREEHOST_ENV__PATH=/bin:/usr/bin\0HOME=/h\0X=a=b\0";
         let env = parse(out).unwrap();
         assert_eq!(env["PATH"], "/bin:/usr/bin");
         assert_eq!(env["X"], "a=b");

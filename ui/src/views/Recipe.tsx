@@ -19,7 +19,7 @@ import {
 
 type Selection = { kind: "step" | "action"; id: StepId } | null;
 
-/** The recipe page: how a project starts, set with clicks (ADR-0033). Every
+/** The recipe page: how a project starts, set with clicks (ADR-0001). Every
  *  change saves at once and can be undone; the service refuses a recipe with
  *  problems and the page says why. */
 export function RecipePage({ project }: { project: ProjectView }) {
@@ -161,7 +161,7 @@ export function RecipePage({ project }: { project: ProjectView }) {
         </div>
       ) : (
         <div className="empty" style={{ margin: "24px 0" }}>
-          <p className="muted">No steps yet. Add the services this project runs, or pick from what Portplane found below.</p>
+          <p className="muted">No steps yet. Add the services this project runs, or pick from what Treehost found below.</p>
         </div>
       )}
 
@@ -305,7 +305,7 @@ function CommandField({
       help={
         other ? (
           <>
-            Any program, with no shell. <span className="mono">$PORT</span> becomes the port Portplane picked.
+            Any program, with no shell. <span className="mono">$PORT</span> becomes the port Treehost picked.
           </>
         ) : command.type === "script" && scripts[command.name] ? (
           <span className="mono">

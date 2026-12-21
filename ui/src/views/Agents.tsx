@@ -13,8 +13,8 @@ export function AgentsPage() {
     void api.activity(100).then(setActivity, () => undefined);
     void api.info().then(setInfo, () => undefined);
   }, []);
-  const exe = info?.exe ?? "portplane";
-  const config = JSON.stringify({ mcpServers: { portplane: { command: exe, args: ["mcp"] } } }, null, 2);
+  const exe = info?.exe ?? "treehost";
+  const config = JSON.stringify({ mcpServers: { treehost: { command: exe, args: ["mcp"] } } }, null, 2);
   const projectId = (label?: string) => snapshot?.projects.find((p) => p.label === label)?.id;
 
   return (
@@ -23,7 +23,7 @@ export function AgentsPage() {
         <h1>Agents</h1>
       </div>
       <p className="muted" style={{ marginBottom: 24 }}>
-        Agents use Portplane the way you do: they ask for a worktree’s address instead of starting a second server, run its tests, and change
+        Agents use Treehost the way you do: they ask for a worktree’s address instead of starting a second server, run its tests, and change
         recipes. What they did shows here, and recipe changes can be undone.
       </p>
 
@@ -56,7 +56,7 @@ export function AgentsPage() {
 
       <h2 className="section-title">Connect an agent</h2>
       <p className="muted" style={{ marginBottom: 12 }}>
-        Add Portplane as an MCP server in Claude Code, Codex, Cursor or any agent that speaks MCP:
+        Add Treehost as an MCP server in Claude Code, Codex, Cursor or any agent that speaks MCP:
       </p>
       <pre className="code">{config}</pre>
       <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
@@ -66,8 +66,8 @@ export function AgentsPage() {
       </div>
       <p className="note">
         Tools: list_projects, list_worktrees, preview, stop, run, logs, get_recipe, change_recipe (with a dry run) and undo. From a terminal, the same
-        works with <span className="mono">portplane preview</span>, <span className="mono">portplane run test</span> and{" "}
-        <span className="mono">portplane status</span>.
+        works with <span className="mono">treehost preview</span>, <span className="mono">treehost run test</span> and{" "}
+        <span className="mono">treehost status</span>.
       </p>
     </div>
   );

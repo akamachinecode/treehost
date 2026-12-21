@@ -1,5 +1,5 @@
 //! End to end: the real binary, a real git repository with a worktree, and
-//! small Node servers. Checks the promises of ADR-0033 stage 2: steps start in
+//! small Node servers. Checks the promises of ADR-0001: steps start in
 //! order and only when what they need is ready, failures block their
 //! dependents, actions report results, new worktrees appear on their own, and
 //! apps survive the service and are adopted again.
@@ -54,10 +54,10 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 fn start_service(home: &Path, port: u16) -> Service {
-    let child = Command::new(env!("CARGO_BIN_EXE_portplane"))
+    let child = Command::new(env!("CARGO_BIN_EXE_treehost"))
         .args(["service", "--port", &port.to_string()])
-        .env("PORTPLANE_HOME", home)
-        .env("PORTPLANE_LOGIN_SHELL", "0")
+        .env("TREEHOST_HOME", home)
+        .env("TREEHOST_LOGIN_SHELL", "0")
         .env("RUST_LOG", "info")
         .stderr(
             std::fs::File::create(home.join(format!("service-{port}-{}.log", std::process::id())))
@@ -95,7 +95,7 @@ impl Service {
     fn try_get(&self, path: &str) -> Option<Value> {
         let mut r = Self::agent()
             .get(&format!("http://127.0.0.1:{}{path}", self.port))
-            .header("X-Portplane-Token", &self.token)
+            .header("X-Treehost-Token", &self.token)
             .call()
             .ok()?;
         if r.status() != 200 {
@@ -118,8 +118,8 @@ impl Service {
             a.post(&url)
         };
         let mut r = req
-            .header("X-Portplane-Token", &self.token)
-            .header("X-Portplane-Client", "e2e")
+            .header("X-Treehost-Token", &self.token)
+            .header("X-Treehost-Client", "e2e")
             .send_json(body)
             .unwrap();
         let status = r.status().as_u16();

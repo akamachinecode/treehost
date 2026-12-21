@@ -41,7 +41,7 @@ export function summaryTone(s: Summary): Tone {
   return s === "running" ? "on" : s === "starting" ? "busy" : s === "failed" ? "bad" : "off";
 }
 
-/** The word for an instance's state, when one is needed (ADR-0032: running
+/** The word for an instance's state, when one is needed (ADR-0003: running
  *  is the green dot and a live address, off is neither). */
 export function stateWord(i: InstanceView): string {
   switch (i.state) {

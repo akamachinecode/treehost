@@ -4,16 +4,16 @@
 
 use crate::settings::Settings;
 use crate::store::{Activity, RunRecord};
-use portplane_core::state::Summary;
-use portplane_core::{Recipe, State, StepId};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use treehost_core::state::Summary;
+use treehost_core::{Recipe, State, StepId};
 
 /// Everything, in one answer.
 #[derive(Clone, Debug, Serialize)]
 pub struct Snapshot {
-    /// Portplane's version.
+    /// Treehost's version.
     pub version: String,
     /// Every project, by label.
     pub projects: Vec<ProjectView>,
@@ -118,7 +118,7 @@ pub struct InstanceView {
     pub pid: Option<u32>,
     /// When it entered its state.
     pub since: u64,
-    /// Started outside Portplane: a fixed port that was already answering.
+    /// Started outside Treehost: a fixed port that was already answering.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub external: bool,
     /// The last lines of its output, when it failed.

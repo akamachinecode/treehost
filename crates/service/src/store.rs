@@ -1,11 +1,11 @@
 //! What the service remembers about each project, and the activity log.
 
 use crate::home::{Home, read_json, write_json};
-use portplane_core::Recipe;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::PathBuf;
+use treehost_core::Recipe;
 
 /// How many earlier recipes are kept for undo.
 const HISTORY: usize = 50;
@@ -61,7 +61,7 @@ pub struct RunRecord {
     /// Its exit status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
-    /// A test runner's summary, when Portplane could read one.
+    /// A test runner's summary, when Treehost could read one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     /// The last lines of its output.
@@ -200,7 +200,7 @@ pub fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use portplane_core::{Action, Command, StepId};
+    use treehost_core::{Action, Command, StepId};
 
     fn recipe(n: usize) -> Recipe {
         Recipe {

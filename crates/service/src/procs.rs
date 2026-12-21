@@ -3,7 +3,7 @@
 //!
 //! Output goes to a file, not a pipe, so an app keeps running when the
 //! service stops or crashes: nothing breaks under it, and the service adopts it
-//! when it comes back (ADR-0033).
+//! when it comes back (ADR-0001).
 
 use std::collections::BTreeMap;
 use std::path::Path;

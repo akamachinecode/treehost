@@ -1,5 +1,5 @@
-//! Portplane's desktop app: a window and a tray (menu-bar) icon, both clients
-//! of the background service (ADR-0034). Closing the window or quitting the
+//! Treehost's desktop app: a window and a tray (menu-bar) icon, both clients
+//! of the background service (ADR-0002). Closing the window or quitting the
 //! app never stops an app: the service runs them.
 //!
 //! On start it makes sure the service runs (installing it to start at login
@@ -8,8 +8,6 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use portplane_service::api::ServiceFile;
-use portplane_service::home::Home;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -23,6 +21,8 @@ use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
+use treehost_service::api::ServiceFile;
+use treehost_service::home::Home;
 
 const TRAY: &str = "main";
 
@@ -39,7 +39,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("Portplane")
+                .title("Treehost")
                 .inner_size(1200.0, 800.0)
                 .min_inner_size(560.0, 420.0)
                 .on_new_window(|url, _| {
@@ -85,7 +85,7 @@ fn is_ours(url: &Url) -> bool {
         "tauri" | "about" | "data" => true,
         "http" | "https" => matches!(
             url.host_str(),
-            Some("127.0.0.1" | "localhost" | "portplane.localhost" | "tauri.localhost")
+            Some("127.0.0.1" | "localhost" | "treehost.localhost" | "tauri.localhost")
         ),
         _ => false,
     }
@@ -109,7 +109,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
     TrayIconBuilder::with_id(TRAY)
         .icon(icon)
-        .tooltip("Portplane")
+        .tooltip("Treehost")
         .menu(&menu(app, &[])?)
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
@@ -145,7 +145,7 @@ struct Running {
 
 fn menu(app: &AppHandle, running: &[Running]) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     let mut m = MenuBuilder::new(app)
-        .text("open", "Open Portplane")
+        .text("open", "Open Treehost")
         .separator();
     if running.is_empty() {
         m = m.item(
@@ -165,7 +165,7 @@ fn menu(app: &AppHandle, running: &[Running]) -> tauri::Result<tauri::menu::Menu
                 .build(app)?,
         )
         .separator()
-        .text("quit", "Quit Portplane")
+        .text("quit", "Quit Treehost")
         .build()
 }
 
@@ -173,9 +173,9 @@ fn refresh_menu(app: &AppHandle, running: &[Running]) -> tauri::Result<()> {
     if let Some(tray) = app.tray_by_id(TRAY) {
         tray.set_menu(Some(menu(app, running)?))?;
         let tip = match running.len() {
-            0 => "Portplane".to_owned(),
-            1 => "Portplane · 1 running".to_owned(),
-            n => format!("Portplane · {n} running"),
+            0 => "Treehost".to_owned(),
+            1 => "Treehost · 1 running".to_owned(),
+            n => format!("Treehost · {n} running"),
         };
         tray.set_tooltip(Some(tip))?;
         #[cfg(target_os = "macos")]
@@ -193,7 +193,7 @@ fn follow(app: AppHandle) {
     let home = Home::default_location();
     let Some((port, token)) = ensure_service(&home) else {
         if let Some(w) = app.get_webview_window("main") {
-            let _ = w.eval("document.getElementById('msg').textContent = 'Portplane’s service did not start. Run “portplane service” in a terminal to see why.'");
+            let _ = w.eval("document.getElementById('msg').textContent = 'Treehost’s service did not start. Run “treehost service” in a terminal to see why.'");
         }
         return;
     };
@@ -222,7 +222,7 @@ fn follow(app: AppHandle) {
                             .notification()
                             .builder()
                             .title(format!("{name} did not start"))
-                            .body("Open Portplane to see why.")
+                            .body("Open Treehost to see why.")
                             .show();
                     }
                 }
@@ -247,7 +247,7 @@ fn follow(app: AppHandle) {
 fn state(agent: &ureq::Agent, port: u16, token: &str) -> Option<Value> {
     let mut r = agent
         .get(&format!("http://127.0.0.1:{port}/api/state"))
-        .header("X-Portplane-Token", token)
+        .header("X-Treehost-Token", token)
         .call()
         .ok()?;
     r.body_mut().read_json().ok()
@@ -313,18 +313,18 @@ fn connect(home: &Home) -> Option<(u16, String)> {
         .into();
     agent
         .get(&format!("http://127.0.0.1:{}/api/info", file.port))
-        .header("X-Portplane-Token", &token)
+        .header("X-Treehost-Token", &token)
         .call()
         .ok()?;
     Some((file.port, token))
 }
 
-/// The `portplane` binary: beside this app (where the bundle puts it), else on the PATH.
+/// The `treehost` binary: beside this app (where the bundle puts it), else on the PATH.
 fn cli() -> PathBuf {
     let name = if cfg!(windows) {
-        "portplane.exe"
+        "treehost.exe"
     } else {
-        "portplane"
+        "treehost"
     };
     if let Some(dir) = std::env::current_exe()
         .ok()
@@ -345,13 +345,13 @@ fn ensure_service(home: &Home) -> Option<(u16, String)> {
     // First run: start at login from now on, and now.
     let installed = std::process::Command::new(cli())
         .arg("install")
-        .env("PORTPLANE_HOME", home.root())
+        .env("TREEHOST_HOME", home.root())
         .output()
         .is_ok_and(|o| o.status.success());
     if !installed {
         let _ = std::process::Command::new(cli())
             .arg("service")
-            .env("PORTPLANE_HOME", home.root())
+            .env("TREEHOST_HOME", home.root())
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

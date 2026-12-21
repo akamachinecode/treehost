@@ -1,5 +1,5 @@
 //! The MCP server end to end, as an agent uses it: started from a worktree's
-//! folder, it finds that worktree by itself (ADR-0033 stage 5).
+//! folder, it finds that worktree by itself (ADR-0001).
 
 #![cfg(unix)]
 
@@ -118,11 +118,11 @@ fn an_agent_gets_its_worktrees_address_and_runs_its_tests() {
     .unwrap();
 
     // The agent's MCP server starts the service itself when it is not running.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_portplane"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_treehost"))
         .arg("mcp")
         .current_dir(wt.join("."))
-        .env("PORTPLANE_HOME", &home)
-        .env("PORTPLANE_LOGIN_SHELL", "0")
+        .env("TREEHOST_HOME", &home)
+        .env("TREEHOST_LOGIN_SHELL", "0")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -199,7 +199,7 @@ fn an_agent_gets_its_worktrees_address_and_runs_its_tests() {
     // The user sees who did what.
     let token = std::fs::read_to_string(home.join("token")).unwrap();
     let mut r = ureq::get(&format!("http://127.0.0.1:{api_port}/api/activity"))
-        .header("X-Portplane-Token", token.trim())
+        .header("X-Treehost-Token", token.trim())
         .call()
         .unwrap();
     let activity: Value = r.body_mut().read_json().unwrap();

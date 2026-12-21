@@ -1,16 +1,16 @@
-//! Making the system and the browsers trust Portplane's authority, and (on
-//! Linux) letting Portplane serve port 443. These are the only steps that
+//! Making the system and the browsers trust Treehost's authority, and (on
+//! Linux) letting Treehost serve port 443. These are the only steps that
 //! need the user's password; each one asks through the system's own dialog
-//! or the terminal's sudo (ADR-0020).
+//! or the terminal's sudo (ADR-0001).
 
 use std::path::Path;
 use std::process::Command;
 
 /// The file name the authority gets in system stores.
 #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
-const STORE_NAME: &str = "portplane-next";
+const STORE_NAME: &str = "treehost";
 
-/// Whether the system trusts the authority, as far as Portplane can tell.
+/// Whether the system trusts the authority, as far as Treehost can tell.
 pub fn is_trusted(ca: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -125,11 +125,11 @@ pub fn trust(ca: &Path, exe: &Path) -> Report {
         match status.map(|s| s.code()) {
             Ok(Some(0)) => {
                 r.done.push(format!("Trusted in the system store ({dir})"));
-                r.done.push("Allowed Portplane to serve port 443".into());
+                r.done.push("Allowed Treehost to serve port 443".into());
             }
             Ok(Some(11)) => {
                 r.done.push(format!("Trusted in the system store ({dir})"));
-                r.problems.push("Could not let Portplane serve port 443 (setcap failed); addresses keep a port number".into());
+                r.problems.push("Could not let Treehost serve port 443 (setcap failed); addresses keep a port number".into());
             }
             Ok(Some(10)) => r
                 .problems

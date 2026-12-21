@@ -2,12 +2,12 @@
 //! per app with a `dev` script, databases from Compose, and the actions from
 //! `package.json` scripts. The user then edits it in the window.
 
-use portplane_core::address::{label, unique_labels};
-use portplane_core::launch::PackageManager;
-use portplane_core::{Action, Command, Kind, Port, Ready, Recipe, Step, StepId, When};
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
 use std::path::Path;
+use treehost_core::address::{label, unique_labels};
+use treehost_core::launch::PackageManager;
+use treehost_core::{Action, Command, Kind, Port, Ready, Recipe, Step, StepId, When};
 
 /// Folder names that usually hold an API, which the web apps wait for.
 const API_NAMES: &[&str] = &["api", "server", "backend", "gateway"];
@@ -533,7 +533,7 @@ pub fn folders(root: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use portplane_core::{check, order::columns};
+    use treehost_core::{check, order::columns};
 
     fn write(root: &Path, path: &str, text: &str) {
         let p = root.join(path);

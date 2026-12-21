@@ -1,5 +1,5 @@
 //! The states of an instance (one step in one worktree), and the moves between
-//! them, as drawn in ADR-0033.
+//! them, as drawn in ADR-0001.
 //!
 //! The supervisor feeds every event through [`next`]; an event that does not
 //! apply to the current state changes nothing and is only logged.
@@ -50,7 +50,7 @@ pub enum Failure {
     },
     /// The ready check did not pass in time.
     TimedOut {
-        /// How long Portplane waited.
+        /// How long Treehost waited.
         seconds: u64,
     },
     /// The process could not be started.
@@ -81,7 +81,7 @@ pub enum Event {
     },
     /// Its ready check did not pass in time.
     TimedOut {
-        /// How long Portplane waited.
+        /// How long Treehost waited.
         seconds: u64,
     },
     /// Its process could not be started.

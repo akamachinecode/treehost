@@ -1,4 +1,4 @@
-/* The UI's two typefaces (ADR-0029), bundled so they look the same on every
+/* The UI's two typefaces (ADR-0003), bundled so they look the same on every
    OS and work offline: Inter for text (variable weight and optical size, so
    titles get its display cut) and Geist Mono for addresses, ports, paths and
    commands. Latin and Latin Extended only: other scripts fall back to the

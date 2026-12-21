@@ -51,7 +51,7 @@ export function SettingsPage() {
           </button>
         </form>
       </div>
-      <p className="note">Portplane looks for git repositories up to four folders deep, and follows their worktrees wherever they are.</p>
+      <p className="note">Treehost looks for git repositories up to four folders deep, and follows their worktrees wherever they are.</p>
 
       <h2 className="section-title">Apps</h2>
       <div className="list">
@@ -98,10 +98,10 @@ export function SettingsPage() {
         {proxy.ca_file && (!proxy.trusted || proxy.problem) ? (
           <div className="setting">
             <div>
-              <div>Trust Portplane’s certificates</div>
+              <div>Trust Treehost’s certificates</div>
               <div className="help">
                 So browsers open the addresses without a warning{navigator.userAgent.includes("Linux") ? ", and so they need no port number" : ""}. Your system asks for
-                your password once. From a terminal: <span className="mono">portplane trust</span>
+                your password once. From a terminal: <span className="mono">treehost trust</span>
               </div>
             </div>
             <button
@@ -123,7 +123,7 @@ export function SettingsPage() {
       <div className="list">
         <div className="setting">
           <div>
-            Portplane {snapshot.version}
+            Treehost {snapshot.version}
             <div className="help mono">{info?.home}</div>
           </div>
         </div>

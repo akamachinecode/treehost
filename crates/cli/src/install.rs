@@ -1,11 +1,11 @@
 //! Starts the service at login: a LaunchAgent on macOS, a systemd user unit on
 //! Linux, a logon task on Windows. Each one restarts the service when it exits
-//! and leaves the apps running when it stops (ADR-0033).
+//! and leaves the apps running when it stops (ADR-0001).
 
-use portplane_service::home::Home;
+use treehost_service::home::Home;
 
-/// The service's name while the new app lives beside today's.
-pub const LABEL: &str = "dev.portplane.next";
+/// The service's name for launchd and systemd.
+pub const LABEL: &str = "io.github.akamachinecode.treehost";
 
 /// Installs and starts the service.
 pub fn install(home: &Home) -> Result<(), String> {
@@ -44,7 +44,7 @@ pub fn launch_agent(exe: &str, home: &str, log: &str) -> String {
 <dict>
   <key>Label</key><string>{LABEL}</string>
   <key>ProgramArguments</key><array><string>{}</string><string>service</string></array>
-  <key>EnvironmentVariables</key><dict><key>PORTPLANE_HOME</key><string>{}</string></dict>
+  <key>EnvironmentVariables</key><dict><key>TREEHOST_HOME</key><string>{}</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>AbandonProcessGroup</key><true/>
@@ -66,7 +66,7 @@ pub fn launch_agent(exe: &str, home: &str, log: &str) -> String {
 #[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
 pub fn systemd_unit(exe: &str, home: &str) -> String {
     format!(
-        "[Unit]\nDescription=Portplane (next): every worktree gets an address that always works\n\n[Service]\nExecStart=\"{exe}\" service\nEnvironment=\"PORTPLANE_HOME={home}\"\nRestart=always\nRestartSec=1\nKillMode=process\n\n[Install]\nWantedBy=default.target\n"
+        "[Unit]\nDescription=Treehost: every worktree gets an address that always works\n\n[Service]\nExecStart=\"{exe}\" service\nEnvironment=\"TREEHOST_HOME={home}\"\nRestart=always\nRestartSec=1\nKillMode=process\n\n[Install]\nWantedBy=default.target\n"
     )
 }
 
@@ -106,7 +106,7 @@ mod platform {
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
         }
-        println!("Portplane's service starts at login and runs now");
+        println!("Treehost's service starts at login and runs now");
         Ok(())
     }
 
@@ -116,7 +116,7 @@ mod platform {
             .args(["bootout", &format!("gui/{}/{LABEL}", uid())])
             .output();
         let _ = std::fs::remove_file(&path);
-        println!("Portplane's service no longer starts at login");
+        println!("Treehost's service no longer starts at login");
         Ok(())
     }
 }
@@ -150,7 +150,7 @@ mod platform {
         std::fs::write(&path, systemd_unit(exe, home)).map_err(|e| e.to_string())?;
         systemctl(&["daemon-reload"])?;
         systemctl(&["enable", "--now", &format!("{LABEL}.service")])?;
-        println!("Portplane's service starts at login and runs now");
+        println!("Treehost's service starts at login and runs now");
         Ok(())
     }
 
@@ -158,7 +158,7 @@ mod platform {
         let _ = systemctl(&["disable", "--now", &format!("{LABEL}.service")]);
         let _ = std::fs::remove_file(unit()?);
         let _ = systemctl(&["daemon-reload"]);
-        println!("Portplane's service no longer starts at login");
+        println!("Treehost's service no longer starts at login");
         Ok(())
     }
 }
@@ -168,7 +168,7 @@ mod platform {
     use super::*;
     use std::process::Command;
 
-    const TASK: &str = "Portplane Next";
+    const TASK: &str = "Treehost";
 
     pub fn install(exe: &str, _home: &str, _log: &str) -> Result<(), String> {
         let out = Command::new("schtasks")
@@ -192,7 +192,7 @@ mod platform {
         let _ = Command::new("schtasks")
             .args(["/Run", "/TN", TASK])
             .output();
-        println!("Portplane's service starts at logon and runs now");
+        println!("Treehost's service starts at logon and runs now");
         Ok(())
     }
 
@@ -200,7 +200,7 @@ mod platform {
         let _ = Command::new("schtasks")
             .args(["/Delete", "/F", "/TN", TASK])
             .output();
-        println!("Portplane's service no longer starts at logon");
+        println!("Treehost's service no longer starts at logon");
         Ok(())
     }
 }
@@ -212,7 +212,7 @@ mod tests {
     #[test]
     fn launch_agent_keeps_apps_alive() {
         let p = launch_agent(
-            "/Applications/Portplane.app/Contents/MacOS/portplane",
+            "/Applications/Treehost.app/Contents/MacOS/treehost",
             "/h & co",
             "/h/service.log",
         );
@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn systemd_unit_keeps_apps_alive() {
-        let u = systemd_unit("/usr/bin/portplane", "/h");
+        let u = systemd_unit("/usr/bin/treehost", "/h");
         assert!(u.contains("KillMode=process"));
         assert!(u.contains("Restart=always"));
     }

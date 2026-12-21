@@ -1,4 +1,4 @@
-//! Portplane's background service (ADR-0033): it finds projects and their
+//! Treehost's background service (ADR-0001): it finds projects and their
 //! worktrees, keeps their recipes, runs their steps and actions, and serves
 //! the API that the window, the CLI and agents use.
 

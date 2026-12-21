@@ -1,8 +1,8 @@
-//! `portplane`: the CLI, the background service and the MCP server, in one
-//! binary (ADR-0034).
+//! `treehost`: the CLI, the background service and the MCP server, in one
+//! binary (ADR-0002).
 //!
 //! Inside a worktree's folder, commands act on that worktree:
-//! `portplane open`, `portplane run test`, `portplane stop`.
+//! `treehost open`, `treehost run test`, `treehost stop`.
 
 mod client;
 mod install;
@@ -10,21 +10,21 @@ mod mcp;
 
 use clap::{Parser, Subcommand};
 use client::{Client, Target};
-use portplane_service::home::Home;
-use portplane_service::settings::Settings;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use treehost_service::home::Home;
+use treehost_service::settings::Settings;
 
 #[derive(Parser)]
 #[command(
-    name = "portplane",
+    name = "treehost",
     version,
     about = "Every worktree gets an address that always works."
 )]
 struct Cli {
-    /// Where Portplane keeps its files (default: the system's data folder).
-    #[arg(long, env = "PORTPLANE_HOME", global = true, hide = true)]
+    /// Where Treehost keeps its files (default: the system's data folder).
+    #[arg(long, env = "TREEHOST_HOME", global = true, hide = true)]
     home: Option<PathBuf>,
     /// Print JSON instead of text.
     #[arg(long, global = true)]
@@ -108,14 +108,14 @@ enum Cmd {
         #[arg(long, global = true)]
         project: Option<String>,
     },
-    /// The folders Portplane looks for projects in.
+    /// The folders Treehost looks for projects in.
     Folders {
         #[command(subcommand)]
         what: Option<FoldersCmd>,
     },
     /// Serve the Model Context Protocol over stdio, for coding agents.
     Mcp,
-    /// Trust Portplane's certificates (and, on Linux, let it serve port 443). Asks for your password once.
+    /// Trust Treehost's certificates (and, on Linux, let it serve port 443). Asks for your password once.
     Trust,
     /// Start the service at login, and now.
     Install,
@@ -181,9 +181,9 @@ fn run(cli: Cli, home: Home) -> Result<ExitCode, String> {
         Cmd::Service { port } => service(home, port),
         Cmd::Mcp => mcp::serve(home),
         Cmd::Trust => {
-            let ca = portplane_service::ca::Ca::load_or_create(&home)?;
+            let ca = treehost_service::ca::Ca::load_or_create(&home)?;
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let report = portplane_service::trust::trust(&ca.cert_path, &exe);
+            let report = treehost_service::trust::trust(&ca.cert_path, &exe);
             for d in &report.done {
                 println!("✓ {d}");
             }
@@ -191,7 +191,7 @@ fn run(cli: Cli, home: Home) -> Result<ExitCode, String> {
                 println!("✗ {p}");
             }
             if report.problems.is_empty() {
-                println!("Restart the service to use port 443: portplane install");
+                println!("Restart the service to use port 443: treehost install");
             }
             Ok(if report.problems.is_empty() {
                 ExitCode::SUCCESS
@@ -233,7 +233,7 @@ fn run(cli: Cli, home: Home) -> Result<ExitCode, String> {
                     serde_json::to_string_pretty(&settings.folders).unwrap_or_default()
                 );
             } else if settings.folders.is_empty() {
-                println!("No folders yet. Add one with: portplane folders add ~/Repos");
+                println!("No folders yet. Add one with: treehost folders add ~/Repos");
             } else {
                 for f in &settings.folders {
                     println!("{}", f.display());
@@ -361,16 +361,16 @@ fn service(home: Home, port: Option<u16>) -> Result<ExitCode, String> {
         std::fs::create_dir_all(home.root()).map_err(|e| e.to_string())?;
         let settings = Settings::load(&home);
         let port = port.unwrap_or(settings.api_port);
-        let sup = portplane_service::supervisor::Handle::start(home.clone(), settings).await;
-        tokio::spawn(portplane_service::proxy::run(
+        let sup = treehost_service::supervisor::Handle::start(home.clone(), settings).await;
+        tokio::spawn(treehost_service::proxy::run(
             home.clone(),
             sup.clone(),
             port,
         ));
         tokio::select! {
-            r = portplane_service::api::serve(home.clone(), sup, port) => r.map_err(|e| {
+            r = treehost_service::api::serve(home.clone(), sup, port) => r.map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AddrInUse {
-                    format!("Port {port} is taken: is Portplane's service already running?")
+                    format!("Port {port} is taken: is Treehost's service already running?")
                 } else {
                     e.to_string()
                 }
@@ -509,7 +509,7 @@ fn recipe(home: &Home, what: RecipeCmd, project: Option<String>) -> Result<ExitC
 fn print_status(state: &Value) {
     let projects = state["projects"].as_array().cloned().unwrap_or_default();
     if projects.is_empty() {
-        println!("No projects yet. Add a folder with: portplane folders add ~/Repos");
+        println!("No projects yet. Add a folder with: treehost folders add ~/Repos");
         return;
     }
     for p in projects {

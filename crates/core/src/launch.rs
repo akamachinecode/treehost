@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 /// Variables that make tools behave as if an agent ran them (Astro 7, for
 /// example, moves `astro dev` to the background). A dev server never gets them,
-/// whoever started Portplane.
+/// whoever started Treehost.
 pub const AGENT_VARIABLES: &[&str] = &[
     "AI_AGENT",
     "AGENT",
@@ -90,7 +90,7 @@ impl PackageManager {
     }
 }
 
-/// A dev server whose port Portplane must pass as a flag, because it ignores
+/// A dev server whose port Treehost must pass as a flag, because it ignores
 /// `PORT`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Framework {
@@ -186,7 +186,7 @@ pub fn framework(script: &str) -> Option<&'static Framework> {
 }
 
 /// A port written into a script (`--port 3001`, `--port=3001`, `-p 3001`, or
-/// `PORT=3001`). It wins over anything Portplane passes, as the field notes
+/// `PORT=3001`). It wins over anything Treehost passes, as the field notes
 /// found; the recipe page says so and offers to use it as a fixed port.
 pub fn hardcoded_port(script: &str) -> Option<u16> {
     let words: Vec<&str> = script.split_whitespace().collect();
@@ -258,11 +258,11 @@ pub struct Sibling {
     pub port: Option<u16>,
 }
 
-/// What Portplane knows when it launches a step in a worktree.
+/// What Treehost knows when it launches a step in a worktree.
 #[derive(Debug)]
 pub struct Context<'a> {
-    /// The environment Portplane starts from: the user's login shell's, read
-    /// once, not the environment of whoever started Portplane.
+    /// The environment Treehost starts from: the user's login shell's, read
+    /// once, not the environment of whoever started Treehost.
     pub base: &'a BTreeMap<String, String>,
     /// The port of this step, when it has one.
     pub port: Option<u16>,
@@ -272,7 +272,7 @@ pub struct Context<'a> {
     pub siblings: &'a [Sibling],
     /// The worktree's label (`main` for the main checkout).
     pub worktree: &'a str,
-    /// Portplane's CA certificate, so Node trusts the local HTTPS addresses.
+    /// Treehost's CA certificate, so Node trusts the local HTTPS addresses.
     pub ca_file: Option<&'a str>,
 }
 
@@ -280,9 +280,9 @@ pub struct Context<'a> {
 ///
 /// 1. the base environment, without agent variables;
 /// 2. `PORT` and `HOST=127.0.0.1` when the step has a port;
-/// 3. `PORTPLANE_URL` with its own address, and for each other service its
+/// 3. `TREEHOST_URL` with its own address, and for each other service its
 ///    address as `<STEP>_URL` and its port as `<STEP>_PORT`;
-/// 4. `NODE_EXTRA_CA_CERTS` and `PORTPLANE_WORKTREE`;
+/// 4. `NODE_EXTRA_CA_CERTS` and `TREEHOST_WORKTREE`;
 /// 5. the step's own variables last: a value replaces, a `null` removes.
 pub fn environment(step: &Step, ctx: &Context<'_>) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = ctx
@@ -296,7 +296,7 @@ pub fn environment(step: &Step, ctx: &Context<'_>) -> BTreeMap<String, String> {
         env.insert("HOST".into(), "127.0.0.1".into());
     }
     if let Some(url) = ctx.url {
-        env.insert("PORTPLANE_URL".into(), url.to_owned());
+        env.insert("TREEHOST_URL".into(), url.to_owned());
     }
     for s in ctx.siblings {
         if s.id != step.id {
@@ -310,7 +310,7 @@ pub fn environment(step: &Step, ctx: &Context<'_>) -> BTreeMap<String, String> {
     if let Some(ca) = ctx.ca_file {
         env.insert("NODE_EXTRA_CA_CERTS".into(), ca.to_owned());
     }
-    env.insert("PORTPLANE_WORKTREE".into(), ctx.worktree.to_owned());
+    env.insert("TREEHOST_WORKTREE".into(), ctx.worktree.to_owned());
     for (k, v) in &step.env {
         match v {
             Some(v) => env.insert(k.clone(), v.clone()),
@@ -521,8 +521,8 @@ mod tests {
             ("NODE_EXTRA_CA_CERTS", "/ca.pem"),
             ("PATH", "/usr/bin"),
             ("PORT", "4312"),
-            ("PORTPLANE_URL", "https://redesign.shop.localhost"),
-            ("PORTPLANE_WORKTREE", "redesign"),
+            ("TREEHOST_URL", "https://redesign.shop.localhost"),
+            ("TREEHOST_WORKTREE", "redesign"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_owned()))

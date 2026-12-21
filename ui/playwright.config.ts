@@ -1,6 +1,6 @@
 import { defineConfig } from "@playwright/test";
 
-// UI tests against the real service (target/debug/portplane) and a small
+// UI tests against the real service (target/debug/treehost) and a small
 // monorepo made in a temporary folder. `cargo build` and `pnpm build` first.
 export default defineConfig({
   testDir: "e2e",

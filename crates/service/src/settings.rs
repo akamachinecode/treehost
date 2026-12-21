@@ -41,8 +41,8 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Loads the settings. The first time, the folders come from the first
-    /// Portplane app's settings, if it was used on this computer.
+    /// Loads the settings. The first time, the folders come from
+    /// Portplane's settings (the app before Treehost), if this computer has them.
     pub fn load(home: &Home) -> Self {
         if let Some(s) = read_json(&home.settings()) {
             return s;
@@ -59,7 +59,7 @@ impl Settings {
                 .filter(|p| p.is_dir())
                 .collect();
             if !s.folders.is_empty() {
-                tracing::info!(from = %old.display(), "folders taken from the first app's settings");
+                tracing::info!(from = %old.display(), "folders taken from Portplane's settings");
                 let _ = s.save(home);
             }
         }

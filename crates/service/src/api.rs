@@ -1,4 +1,4 @@
-//! The API: one surface for the window, the CLI and agents (ADR-0033).
+//! The API: one surface for the window, the CLI and agents (ADR-0001).
 //!
 //! It listens on 127.0.0.1 only, at a fixed port, and every `/api` request
 //! carries the token from the owner-only token file. The Host header must name
@@ -18,13 +18,13 @@ use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use portplane_core::{Recipe, State, StepId};
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use std::time::{Duration, Instant};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
+use treehost_core::{Recipe, State, StepId};
 
 #[derive(RustEmbed)]
 #[folder = "../../ui/dist"]
@@ -119,11 +119,11 @@ async fn check_host(AxState(app): AxState<App>, req: Request, next: Next) -> Res
     let name = host.rsplit_once(':').map_or(host, |(n, _)| n);
     let ok = matches!(
         name,
-        "127.0.0.1" | "localhost" | "portplane.localhost" | "[::1]"
+        "127.0.0.1" | "localhost" | "treehost.localhost" | "[::1]"
     );
     let port_ok = host.rsplit_once(':').is_none_or(|(_, p)| {
         p.parse::<u16>()
-            .is_ok_and(|p| p == app.port || name == "portplane.localhost")
+            .is_ok_and(|p| p == app.port || name == "treehost.localhost")
     });
     if !ok || !port_ok {
         return (StatusCode::FORBIDDEN, "Unknown host").into_response();
@@ -144,7 +144,7 @@ async fn check_host(AxState(app): AxState<App>, req: Request, next: Next) -> Res
 async fn require_token(AxState(app): AxState<App>, req: Request, next: Next) -> Response {
     let given = req
         .headers()
-        .get("x-portplane-token")
+        .get("x-treehost-token")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned)
         .or_else(|| {
@@ -180,7 +180,7 @@ async fn require_token(AxState(app): AxState<App>, req: Request, next: Next) -> 
         let name = host.rsplit_once(':').map_or(host, |(n, _)| n);
         if !matches!(
             name,
-            "127.0.0.1" | "localhost" | "portplane.localhost" | "tauri.localhost"
+            "127.0.0.1" | "localhost" | "treehost.localhost" | "tauri.localhost"
         ) && !origin.starts_with("tauri://")
         {
             return error(StatusCode::FORBIDDEN, "forbidden", "Foreign origin");
@@ -195,7 +195,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 fn who(headers: &HeaderMap) -> String {
     headers
-        .get("x-portplane-client")
+        .get("x-treehost-client")
         .and_then(|v| v.to_str().ok())
         .map(|s| {
             s.chars()
@@ -510,7 +510,7 @@ async fn targets_for(app: &App, p: &str, b: &StepsBody) -> Option<Vec<StepId>> {
                 .recipe
                 .steps
                 .iter()
-                .filter(|s| s.kind == portplane_core::Kind::Service)
+                .filter(|s| s.kind == treehost_core::Kind::Service)
                 .map(|s| s.id.clone())
                 .collect(),
         );
@@ -846,7 +846,7 @@ async fn ui(AxState(app): AxState<App>, uri: axum::http::Uri) -> Response {
         Some(file) => {
             let html = String::from_utf8_lossy(&file.data).replace(
                 "</head>",
-                &format!("<meta name=\"portplane-token\" content=\"{}\"></head>", app.token),
+                &format!("<meta name=\"treehost-token\" content=\"{}\"></head>", app.token),
             );
             (
                 [
@@ -857,7 +857,7 @@ async fn ui(AxState(app): AxState<App>, uri: axum::http::Uri) -> Response {
             )
                 .into_response()
         }
-        None => Html("<!doctype html><title>Portplane</title><p>The UI is not built. Run <code>pnpm -C ui build</code>.</p>").into_response(),
+        None => Html("<!doctype html><title>Treehost</title><p>The UI is not built. Run <code>pnpm -C ui build</code>.</p>").into_response(),
     }
 }
 

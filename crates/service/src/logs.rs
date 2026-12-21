@@ -97,7 +97,7 @@ pub fn contains(path: &Path, needle: &str) -> bool {
 }
 
 /// A one-line result from a test runner's output, when it prints a summary
-/// Portplane knows: Vitest, Jest, Playwright, `cargo test`, `go test`.
+/// Treehost knows: Vitest, Jest, Playwright, `cargo test`, `go test`.
 pub fn test_summary(lines: &[String]) -> Option<String> {
     for line in lines.iter().rev() {
         let l = line.trim();

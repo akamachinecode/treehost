@@ -16,7 +16,7 @@ export function Welcome() {
         <div className="empty">
           <h1>Looking for projects…</h1>
           <p className="muted">
-            Portplane looks for git repositories in {settings!.folders.join(", ")}. A repository shows up here with its worktrees as soon as
+            Treehost looks for git repositories in {settings!.folders.join(", ")}. A repository shows up here with its worktrees as soon as
             it is found.
           </p>
           <a className="btn" href="#/settings">
@@ -39,7 +39,7 @@ export function Welcome() {
       >
         <h1>Where do your projects live?</h1>
         <p className="muted">
-          Portplane finds every git repository in this folder and its worktrees, and gives each one an address that starts it when you open it.
+          Treehost finds every git repository in this folder and its worktrees, and gives each one an address that starts it when you open it.
         </p>
         <div className="row-form">
           <label className="sr-only" htmlFor="folder">

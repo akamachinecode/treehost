@@ -1,4 +1,4 @@
-//! Regressions found by an independent review of stage 2–7 code: each test
+//! Regressions found by an independent review of the code: each test
 //! names the bug it keeps away.
 
 #![cfg(unix)]
@@ -55,10 +55,10 @@ fn agent() -> ureq::Agent {
 impl Service {
     fn start(home: &Path) -> Service {
         let port = free_port();
-        let child = Command::new(env!("CARGO_BIN_EXE_portplane"))
+        let child = Command::new(env!("CARGO_BIN_EXE_treehost"))
             .args(["service", "--port", &port.to_string()])
-            .env("PORTPLANE_HOME", home)
-            .env("PORTPLANE_LOGIN_SHELL", "0")
+            .env("TREEHOST_HOME", home)
+            .env("TREEHOST_LOGIN_SHELL", "0")
             .stderr(std::fs::File::create(home.join("service.log")).unwrap())
             .spawn()
             .unwrap();
@@ -83,7 +83,7 @@ impl Service {
     fn state(&self) -> Option<Value> {
         let mut r = agent()
             .get(&format!("http://127.0.0.1:{}/api/state", self.port))
-            .header("X-Portplane-Token", &self.token)
+            .header("X-Treehost-Token", &self.token)
             .call()
             .ok()?;
         r.body_mut().read_json().ok()
@@ -97,7 +97,7 @@ impl Service {
             agent().post(&url)
         };
         let mut r = req
-            .header("X-Portplane-Token", &self.token)
+            .header("X-Treehost-Token", &self.token)
             .send_json(body)
             .unwrap();
         let status = r.status().as_u16();

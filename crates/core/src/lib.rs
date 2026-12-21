@@ -1,4 +1,4 @@
-//! Portplane's model, as described in ADR-0033.
+//! Treehost's model, as described in ADR-0001.
 //!
 //! A **project** is a git repository. It has one **recipe** and many **worktrees**.
 //! The recipe lists **steps** (services that keep running, and once-steps that

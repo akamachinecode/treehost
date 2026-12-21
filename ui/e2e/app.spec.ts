@@ -69,7 +69,7 @@ test("recipe: the drawing follows the clicks, loops are refused, undo works", as
   await web.getByRole("button", { name: "api" }).click();
   await expect(order.locator(".order-col")).toHaveCount(1);
   // Saved: the service has it, and undo puts it back.
-  await expect.poll(async () => (await (await fetch(`${svc.url}/api/state`, { headers: { "X-Portplane-Token": svc.token } })).json()).projects[0].recipe.steps.find((s: { id: string }) => s.id === "web").needs ?? []).toEqual([]);
+  await expect.poll(async () => (await (await fetch(`${svc.url}/api/state`, { headers: { "X-Treehost-Token": svc.token } })).json()).projects[0].recipe.steps.find((s: { id: string }) => s.id === "web").needs ?? []).toEqual([]);
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(order.locator(".order-col")).toHaveCount(2);
   // Change web's command to its build script and back, through the chips.
@@ -85,7 +85,7 @@ test("agents and settings", async ({ page }) => {
   svc = await startService({ folders: true });
   await fetch(`${svc.url}/api/projects/acme-shop/worktrees/main/actions/test`, {
     method: "POST",
-    headers: { "X-Portplane-Token": svc.token, "X-Portplane-Client": "Claude Code", "Content-Type": "application/json" },
+    headers: { "X-Treehost-Token": svc.token, "X-Treehost-Client": "Claude Code", "Content-Type": "application/json" },
     body: JSON.stringify({ wait: true }),
   }).catch(() => undefined);
   await page.goto(`${svc.url}/#/agents`);

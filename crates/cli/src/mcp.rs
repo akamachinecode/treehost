@@ -1,23 +1,23 @@
-//! The MCP server for coding agents (ADR-0033): `portplane mcp`, over stdio.
+//! The MCP server for coding agents (ADR-0001): `treehost mcp`, over stdio.
 //!
 //! It speaks the small part of the Model Context Protocol that tools need
 //! (initialize, tools/list, tools/call, ping) as newline-delimited JSON-RPC,
 //! and turns each tool into a call to the service's API. Without a worktree
 //! argument, a tool acts on the worktree the agent works in: the folder it
-//! started `portplane mcp` from.
+//! started `treehost mcp` from.
 
 use crate::client::{Client, Target, resolve};
-use portplane_service::home::Home;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
+use treehost_service::home::Home;
 
 /// Protocol versions this server answers to, newest first.
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Portplane runs this machine's dev servers. Every git worktree has an address that starts its app: call `preview` to get it (it starts the app and waits until it answers) instead of starting a dev server yourself, which would start a second copy. Run tests and builds with `run`. Read output with `logs`. A project's recipe says how it starts; change it with `change_recipe`, with dry_run first. Without a `worktree`, tools act on the worktree of the folder you work in.";
+const INSTRUCTIONS: &str = "Treehost runs this machine's dev servers. Every git worktree has an address that starts its app: call `preview` to get it (it starts the app and waits until it answers) instead of starting a dev server yourself, which would start a second copy. Run tests and builds with `run`. Read output with `logs`. A project's recipe says how it starts; change it with `change_recipe`, with dry_run first. Without a `worktree`, tools act on the worktree of the folder you work in.";
 
 /// Serves MCP over stdio until stdin closes.
 pub fn serve(home: Home) -> Result<ExitCode, String> {
@@ -59,7 +59,7 @@ pub fn serve(home: Home) -> Result<ExitCode, String> {
                     json!({ "jsonrpc": "2.0", "id": id, "result": {
                         "protocolVersion": version,
                         "capabilities": { "tools": { "listChanged": false } },
-                        "serverInfo": { "name": "portplane", "title": "Portplane", "version": portplane_service::VERSION },
+                        "serverInfo": { "name": "treehost", "title": "Treehost", "version": treehost_service::VERSION },
                         "instructions": INSTRUCTIONS,
                     }}),
                 );
@@ -144,7 +144,7 @@ fn tools() -> Value {
         {
             "name": "list_projects",
             "title": "List projects",
-            "description": "Every project Portplane knows, with its worktrees, their state and their addresses.",
+            "description": "Every project Treehost knows, with its worktrees, their state and their addresses.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": readonly,
         },

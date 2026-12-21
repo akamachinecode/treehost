@@ -13,16 +13,16 @@ use crate::store::{Activity, ProjectFile, RunRecord, RunStatus, log_activity, no
 use crate::view::{
     ChangeView, InstanceView, ProblemView, ProjectView, ProxyView, Snapshot, Update, WorktreeView,
 };
-use portplane_core::address::{host, label, unique_labels};
-use portplane_core::launch::{self, PackageManager, Sibling};
-use portplane_core::order;
-use portplane_core::state::{self, Event, summarize};
-use portplane_core::{Command, Kind, Port, Ready, Recipe, State, Step, StepId, When, check};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, oneshot};
+use treehost_core::address::{host, label, unique_labels};
+use treehost_core::launch::{self, PackageManager, Sibling};
+use treehost_core::order;
+use treehost_core::state::{self, Event, summarize};
+use treehost_core::{Command, Kind, Port, Ready, Recipe, State, Step, StepId, When, check};
 
 /// An instance or a run: project id, worktree key, step or action.
 pub type Key = (String, String, StepId);
@@ -758,11 +758,11 @@ impl Sup {
                         if !found.skipped.is_empty() {
                             summary.push_str(&format!("; left out {}", found.skipped.join(", ")));
                         }
-                        f.change_recipe(imported, "Portplane", summary);
+                        f.change_recipe(imported, "Treehost", summary);
                     } else if !proposal.steps.is_empty() || !proposal.actions.is_empty() {
                         f.change_recipe(
                             proposal,
-                            "Portplane",
+                            "Treehost",
                             "Proposed from the repository".into(),
                         );
                     }
@@ -805,7 +805,7 @@ impl Sup {
             if proposal != Recipe::default() {
                 p.pm = scan::package_manager(&p.main);
                 p.file
-                    .change_recipe(proposal, "Portplane", "Proposed from the repository".into());
+                    .change_recipe(proposal, "Treehost", "Proposed from the repository".into());
                 p.file.save(&self.home, &id);
                 self.emit_project(&id);
             }
@@ -820,8 +820,8 @@ impl Sup {
                 .iter()
                 .map(|id| self.projects[id].name.clone())
                 .collect();
-            // "portplane.localhost" is Portplane's own address.
-            let mut all = vec!["portplane".to_owned()];
+            // "treehost.localhost" is Treehost's own address.
+            let mut all = vec!["treehost".to_owned()];
             all.extend(names);
             for (id, l) in ids.iter().zip(unique_labels(&all).into_iter().skip(1)) {
                 if let Some(p) = self.projects.get_mut(id) {
@@ -859,8 +859,8 @@ impl Sup {
         };
         let infos = git::worktrees(&p.common);
         // A worktree's label must not be a step's name ("api.shop.localhost"
-        // is the main checkout's API), nor "portplane".
-        let mut names: Vec<String> = vec!["main".to_owned(), "portplane".to_owned()];
+        // is the main checkout's API), nor "treehost".
+        let mut names: Vec<String> = vec!["main".to_owned(), "treehost".to_owned()];
         names.extend(p.file.recipe.steps.iter().map(|s| s.id.as_str().to_owned()));
         let reserved = names.len();
         for i in infos.iter().filter(|i| !i.main) {
@@ -980,8 +980,8 @@ impl Sup {
         if !self.proxy.running || self.settings.idle_minutes == 0 {
             return;
         }
-        // PORTPLANE_IDLE_SECONDS shortens the wait, for tests.
-        let limit = std::env::var("PORTPLANE_IDLE_SECONDS")
+        // TREEHOST_IDLE_SECONDS shortens the wait, for tests.
+        let limit = std::env::var("TREEHOST_IDLE_SECONDS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(u64::from(self.settings.idle_minutes) * 60);
@@ -1058,9 +1058,8 @@ impl Sup {
                 None => return Err(Refusal::invalid("The recipe has no services yet")),
             },
         };
-        let plan = order::plan(&recipe, &targets).map_err(|c| {
-            Refusal::invalid(portplane_core::Problem::Loop { steps: c.0 }.message())
-        })?;
+        let plan = order::plan(&recipe, &targets)
+            .map_err(|c| Refusal::invalid(treehost_core::Problem::Loop { steps: c.0 }.message()))?;
         // Only problems with what is about to start stop it.
         let planned: Vec<StepId> = plan.iter().flatten().cloned().collect();
         if let Some(problem) = check(&recipe).into_iter().find(|p| p.blocks(&planned)) {
@@ -1871,7 +1870,7 @@ impl Sup {
         Ok(())
     }
 
-    fn launch_run(&mut self, key: &Key, action: &portplane_core::Action) {
+    fn launch_run(&mut self, key: &Key, action: &treehost_core::Action) {
         self.generation += 1;
         let generation = self.generation;
         let Some(p) = self.projects.get(&key.0) else {
@@ -2420,7 +2419,7 @@ enum NeedStatus {
     Off(Vec<StepId>),
 }
 
-fn problem_view(p: &portplane_core::Problem) -> ProblemView {
+fn problem_view(p: &treehost_core::Problem) -> ProblemView {
     let code = serde_json::to_value(p)
         .ok()
         .and_then(|v| v.get("code").and_then(|c| c.as_str()).map(str::to_owned))

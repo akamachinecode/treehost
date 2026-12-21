@@ -1,7 +1,7 @@
-/* Portplane UI (ADR-0029, ADR-0032, ADR-0033). Plain CSS with custom
-   properties; colours are light-dark(light, dark) pairs. Tokens come from the
-   first app; the components are new. Calm by default: each fact once, colour
-   only for state and the one main action, details on demand, 14px text. */
+/* Treehost UI (ADR-0003). Plain CSS with custom
+   properties; colours are light-dark(light, dark) pairs. Calm by
+   default: each fact once, colour only for state and the one main action,
+   details on demand, 14px text. */
 
 :root {
   color-scheme: light dark;
@@ -21,7 +21,7 @@
   --text-2: light-dark(#5b5e67, #a1a4ac);
   --text-3: light-dark(#676a73, #888c95);
   --text-4: light-dark(#9a9ca4, #5f636b);
-  /* the one colour: Portplane's green, for the main action and focus */
+  /* the one colour: Treehost's green, for the main action and focus */
   --accent: light-dark(#10804a, #3dd68c);
   --accent-hover: light-dark(#0c6e3f, #5ae0a0);
   --accent-fg: light-dark(#ffffff, #04190e);
@@ -64,7 +64,7 @@
   /* type: Inter at 14px for the UI, Geist Mono for addresses and commands.
      Nothing is smaller than 12px, nothing is set in capitals and text keeps
      its natural spacing: easier to read for everyone, people with dyslexia
-     or ADHD included (ADR-0032). */
+     or ADHD included (ADR-0003). */
   --font: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "Ubuntu", "Cantarell", sans-serif;
   --mono: "Geist Mono Variable", ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, "DejaVu Sans Mono", monospace;
   --text-xs: 13px;

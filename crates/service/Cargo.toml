@@ -1,6 +1,6 @@
 [package]
-name = "portplane-service"
-description = "Portplane's background service: discovery, recipes, supervisor, actions and the API."
+name = "treehost-service"
+description = "Treehost's background service: discovery, recipes, supervisor, actions and the API."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,7 +16,7 @@ http-body-util = "0.1.5"
 hyper = { version = "1.13.1", features = ["server", "client", "http1", "http2"] }
 hyper-util = { version = "0.1.22", features = ["tokio", "server-auto", "client-legacy", "http1", "http2"] }
 mime_guess = "2.0.5"
-portplane-core = { path = "../core" }
+treehost-core = { path = "../core" }
 rand = "0.10.5"
 rcgen = "0.14.12"
 rust-embed = "8.14.0"

@@ -9,15 +9,14 @@
 //! <home>/logs/<id>/<wt>/<x>.log   output of each step and action
 //! ```
 //!
-//! `PORTPLANE_HOME` overrides the location (tests, development). The default
-//! is `portplane-next` in the system's data directory while the new app lives
-//! beside today's, which uses `portplane` in the config directory.
+//! `TREEHOST_HOME` overrides the location (tests, development). The default
+//! is `treehost` in the system's data directory.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// The folder name inside the system's data directory.
-pub const APP_DIR: &str = "portplane-next";
+pub const APP_DIR: &str = "treehost";
 
 /// The service's files.
 #[derive(Clone, Debug)]
@@ -31,9 +30,9 @@ impl Home {
         Self { root: root.into() }
     }
 
-    /// `PORTPLANE_HOME`, else the system's data directory.
+    /// `TREEHOST_HOME`, else the system's data directory.
     pub fn default_location() -> Self {
-        if let Some(h) = std::env::var_os("PORTPLANE_HOME").filter(|h| !h.is_empty()) {
+        if let Some(h) = std::env::var_os("TREEHOST_HOME").filter(|h| !h.is_empty()) {
             return Self::at(h);
         }
         let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));

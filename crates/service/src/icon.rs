@@ -1,5 +1,5 @@
 //! A project's icon: its favicon, app icon or logo, where frameworks keep
-//! them (ADR-0030). Only image files are read, never run, and only small ones.
+//! them (ADR-0003). Only image files are read, never run, and only small ones.
 
 use std::path::{Path, PathBuf};
 
@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 const MAX: u64 = 512 * 1024;
 
 /// Where projects keep their icon, best first, relative to an app's folder or
-/// the repository's root. `.portplane/icon.*` is the choice a team commits.
+/// the repository's root. `.treehost/icon.*` is the choice a team commits.
 const KNOWN: &[&str] = &[
-    ".portplane/icon.svg",
-    ".portplane/icon.png",
+    ".treehost/icon.svg",
+    ".treehost/icon.png",
     "public/favicon.svg",
     "public/icon.svg",
     "app/icon.svg",

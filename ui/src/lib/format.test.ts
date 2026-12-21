@@ -26,6 +26,6 @@ describe("format", () => {
 
   it("makes initials", () => {
     expect(initials("acme-shop")).toBe("AS");
-    expect(initials("portplane")).toBe("PO");
+    expect(initials("treehost")).toBe("TR");
   });
 });

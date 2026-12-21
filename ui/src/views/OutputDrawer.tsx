@@ -13,7 +13,7 @@ export interface OutputTarget {
 
 const MAX = 400_000;
 
-/** One step's or action's output, live, in a panel that stays closed until asked for (ADR-0021). */
+/** One step's or action's output, live, in a panel that stays closed until asked for (ADR-0001). */
 export function OutputDrawer({ target, onClose }: { target: OutputTarget; onClose: () => void }) {
   const [text, setText] = useState("");
   const pre = useRef<HTMLPreElement>(null);

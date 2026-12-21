@@ -1,4 +1,4 @@
-//! Portplane's local certificate authority, and certificates for each
+//! Treehost's local certificate authority, and certificates for each
 //! `.localhost` name, made when a browser first asks for them.
 
 use crate::home::{Home, write_private};
@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use time::{Duration, OffsetDateTime};
 
 /// The authority's name, as browsers and keychains show it.
-pub const CA_NAME: &str = "Portplane Next Local CA";
+pub const CA_NAME: &str = "Treehost Local CA";
 
 /// The local certificate authority.
 pub struct Ca {
@@ -39,7 +39,7 @@ fn ca_params() -> CertificateParams {
     let mut p = CertificateParams::default();
     let mut dn = DistinguishedName::new();
     dn.push(DnType::CommonName, CA_NAME);
-    dn.push(DnType::OrganizationName, "Portplane");
+    dn.push(DnType::OrganizationName, "Treehost");
     p.distinguished_name = dn;
     p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     p.key_usages = vec![
