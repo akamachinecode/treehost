@@ -82,7 +82,9 @@ export function App() {
     return (
       <a key={p.id} className="nav" href={href({ page: "project", project: p.label, tab: "worktrees" })} aria-current={current?.id === p.id ? "page" : undefined}>
         <ProjectIcon id={p.id} label={p.label} />
-        <span>{p.label}</span>
+        <span className="label" title={p.label}>
+          {p.label}
+        </span>
         {failed(p.id) ? (
           <span className="count">
             <Dot tone="bad" label="something failed" />

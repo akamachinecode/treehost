@@ -252,6 +252,20 @@ code,
   color: var(--text);
 }
 
+/* A long list scrolls; its rows keep their height. */
+.nav,
+.sidebar-group,
+.sidebar-more {
+  flex: none;
+}
+
+.nav .label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .nav:hover {
   background: var(--surface-hover);
 }
@@ -262,6 +276,7 @@ code,
 }
 
 .nav .count {
+  flex: none;
   margin-left: auto;
   display: inline-flex;
   align-items: center;
@@ -348,6 +363,8 @@ code,
   height: 24px;
   border-radius: 6px;
   display: grid;
+  /* the tile's size, whatever the image's own */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   flex: none;
   background: var(--surface-2);

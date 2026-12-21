@@ -18,12 +18,12 @@ http.createServer((q, s) => { s.setHeader("content-type", "text/html"); s.end("<
   .listen(process.env.PORT, "127.0.0.1", () => console.log("${name} ready on " + process.env.PORT));
 `;
 
-function write(path: string, text: string) {
+export function write(path: string, text: string) {
   mkdirSync(resolve(path, ".."), { recursive: true });
   writeFileSync(path, text);
 }
 
-function git(cwd: string, ...args: string[]) {
+export function git(cwd: string, ...args: string[]) {
   execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "init.defaultBranch=main", ...args], { cwd, stdio: "ignore" });
 }
 

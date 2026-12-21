@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { shots, startService, type Service } from "./fixture";
+import { git, shots, startService, write, type Service } from "./fixture";
 
 let svc: Service;
 
@@ -95,4 +95,33 @@ test("agents and settings", async ({ page }) => {
   await page.goto(`${svc.url}/#/settings`);
   await expect(page.getByText(`${svc.root}/projects`)).toBeVisible();
   await shot(page, "07-settings");
+});
+
+test("sidebar: many projects with long names scroll and never overlap", async ({ page }) => {
+  svc = await startService({ folders: true });
+  for (let i = 1; i <= 14; i++) {
+    const repo = `${svc.root}/projects/a-project-with-quite-a-long-name-${i}`;
+    write(`${repo}/package.json`, JSON.stringify({ name: `p${i}`, scripts: { dev: "node server.js" } }));
+    if (i === 1) write(`${repo}/public/favicon.svg`, '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="400"><rect width="40" height="400"/></svg>');
+    git(repo, "init", "-q");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "first");
+  }
+  await fetch(`${svc.url}/api/rescan`, { method: "POST", headers: { "X-Treehost-Token": svc.token } });
+  await page.setViewportSize({ width: 1000, height: 420 });
+  await page.goto(svc.url);
+  const rows = page.locator(".sidebar a.nav");
+  await expect(rows).toHaveCount(17, { timeout: 20_000 });
+  await shot(page, "08-sidebar");
+  // Each name stays inside its row, on one line.
+  const names = await rows.evaluateAll((els) =>
+    els.map((e) => ({ row: e.getBoundingClientRect().height, name: (e.children[1] ?? e).getBoundingClientRect().height })),
+  );
+  for (const n of names) {
+    expect(n.row).toBeLessThan(40);
+    expect(n.name).toBeLessThanOrEqual(n.row);
+  }
+  const images = await page.locator(".sidebar .icon-tile img").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height));
+  expect(images.length).toBeGreaterThan(0);
+  for (const h of images) expect(h).toBeLessThanOrEqual(24);
 });
