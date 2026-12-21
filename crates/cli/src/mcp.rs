@@ -7,17 +7,19 @@
 //! started `treehost mcp` from.
 
 use crate::client::{Client, Target, resolve};
+use base64::Engine;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use treehost_service::home::Home;
 
 /// Protocol versions this server answers to, newest first.
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Treehost runs this machine's dev servers. Every git worktree has an address that starts its app: call `preview` to get it (it starts the app and waits until it answers) instead of starting a dev server yourself, which would start a second copy. Run tests and builds with `run`. Read output with `logs`. A project's recipe says how it starts; change it with `change_recipe`, with dry_run first. Without a `worktree`, tools act on the worktree of the folder you work in.";
+const INSTRUCTIONS: &str = "Treehost runs this machine's dev servers. Every git worktree has an address that starts its app: call `preview` to get it (it starts the app and waits until it answers) instead of starting a dev server yourself, which would start a second copy. See what a page looks like, and the errors it logs, with `picture`. Run tests and builds with `run`. Read output with `logs`. A project's recipe says how it starts; change it with `change_recipe`, with dry_run first. Without a `worktree`, tools act on the worktree of the folder you work in.";
 
 /// Serves MCP over stdio until stdin closes.
 pub fn serve(home: Home) -> Result<ExitCode, String> {
@@ -77,11 +79,15 @@ pub fn serve(home: Home) -> Result<ExitCode, String> {
                     let name = params["name"].as_str().unwrap_or("").to_owned();
                     let args = params.get("arguments").cloned().unwrap_or(json!({}));
                     let result = match call(&home, &who, &name, &args) {
-                        Ok(v) => json!({
-                            "content": [{ "type": "text", "text": summary(&name, &v) }],
-                            "structuredContent": v,
-                            "isError": false,
-                        }),
+                        Ok(mut v) => {
+                            let mut content =
+                                vec![json!({ "type": "text", "text": summary(&name, &v) })];
+                            // A picture goes as an image, not inside the data.
+                            if let Some(image) = v.as_object_mut().and_then(|o| o.remove("image")) {
+                                content.push(image);
+                            }
+                            json!({ "content": content, "structuredContent": v, "isError": false })
+                        }
                         Err(e) => {
                             json!({ "content": [{ "type": "text", "text": e }], "isError": true })
                         }
@@ -153,6 +159,16 @@ fn tools() -> Value {
             "title": "Get a worktree's address",
             "description": "Starts a worktree's app (and what it needs) if it is not running, waits until it answers, and returns its address. Use this instead of starting a dev server yourself.",
             "inputSchema": { "type": "object", "properties": with(json!({ "step": { "type": "string", "description": "A service other than the main one, such as `api`." } })) },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+        },
+        {
+            "name": "picture",
+            "title": "See a worktree's page",
+            "description": "A picture of a page of a worktree's app as it looks now, with what the page answered and the errors it logged in the console. Starts the app if it is not running. Use it to check your own work.",
+            "inputSchema": { "type": "object", "properties": with(json!({
+                "page": { "type": "string", "description": "The page's path, such as `/pricing`. Default: the project's first page." },
+                "size": { "type": "string", "enum": ["desktop", "phone"], "description": "1280 or 390 pixels wide. Default: desktop." }
+            })) },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
         },
         {
@@ -248,6 +264,7 @@ fn call(home: &Home, who: &str, name: &str, args: &Value) -> Result<Value, Strin
                 json!({ "worktree": describe(&t), "url": r["url"], "state": r["state"], "excerpt": r["excerpt"] }),
             )
         }
+        "picture" => picture(&c, &target(&c, args)?, args),
         "stop" => {
             let t = target(&c, args)?;
             let body = match args["steps"].as_array() {
@@ -318,6 +335,87 @@ fn call(home: &Home, who: &str, name: &str, args: &Value) -> Result<Value, Strin
     }
 }
 
+/// Starts the app when it is off, asks for a new picture and waits for it.
+fn picture(c: &Client, t: &Target, args: &Value) -> Result<Value, String> {
+    let started = c.post(&t.path("preview"), &json!({ "wait": true }))?;
+    if started["state"] != "ready" {
+        return Err(format!(
+            "{} is {}, so there is nothing to see. Last lines:\n{}",
+            describe(t),
+            started["state"].as_str().unwrap_or("not ready"),
+            lines(&started["excerpt"])
+        ));
+    }
+    let page = args["page"]
+        .as_str()
+        .map(|p| format!("/{}", p.trim().trim_start_matches('/')))
+        .or_else(|| t.project["pages"][0].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "/".into());
+    let asked = treehost_service::store::now();
+    c.post(&t.path("picture"), &json!({ "page": page }))?;
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let view = loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let state = c.get("/api/state")?;
+        let view = state["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["id"] == t.project["id"])
+            .flat_map(|p| p["worktrees"].as_array().into_iter().flatten())
+            .find(|w| w["key"] == t.worktree["key"])
+            .cloned()
+            .ok_or("The worktree is gone")?;
+        if view["taking_picture"] != true {
+            break view;
+        }
+        if Instant::now() > deadline {
+            return Err("The picture took too long".into());
+        }
+    };
+    let taken = view["pictures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["page"] == page.as_str() && p["at"].as_u64().unwrap_or(0) >= asked)
+        .ok_or("The page did not open in time to picture it")?;
+    let size = match args["size"].as_str() {
+        Some("phone") if taken["phone"] == true => "phone",
+        _ => "desktop",
+    };
+    let encoded: String = page
+        .bytes()
+        .map(|b| match b {
+            b'/' | b'-' | b'_' | b'.' => char::from(b).to_string(),
+            b if b.is_ascii_alphanumeric() => char::from(b).to_string(),
+            b => format!("%{b:02X}"),
+        })
+        .collect();
+    let (kind, bytes) = c.file(&format!("{}?page={encoded}&size={size}", t.path("picture")))?;
+    Ok(json!({
+        "worktree": describe(t),
+        "url": view["url"],
+        "page": page,
+        "size": size,
+        "status": taken["status"],
+        "errors": taken["errors"],
+        "image": {
+            "type": "image",
+            "mimeType": kind,
+            "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+        },
+    }))
+}
+
+fn lines(v: &Value) -> String {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn describe(t: &Target) -> String {
     format!(
         "{}/{}",
@@ -348,6 +446,25 @@ fn summary(tool: &str, v: &Value) -> String {
             ),
             None => v.to_string(),
         },
+        "picture" => {
+            let mut s = format!(
+                "{} {} on a {}",
+                v["worktree"].as_str().unwrap_or(""),
+                v["page"].as_str().unwrap_or(""),
+                v["size"].as_str().unwrap_or("")
+            );
+            if let Some(status) = v["status"].as_u64() {
+                s.push_str(&format!(". It answered {status}"));
+            }
+            match v["errors"].as_array().map_or(0, Vec::len) {
+                0 => s.push_str(", with no errors in the console."),
+                _ => s.push_str(&format!(
+                    ". Errors in the console:\n{}",
+                    lines(&v["errors"])
+                )),
+            }
+            s
+        }
         "run" => format!(
             "{} {}{}\n{}",
             v["action"].as_str().unwrap_or(""),
@@ -401,6 +518,7 @@ mod tests {
             [
                 "list_projects",
                 "preview",
+                "picture",
                 "stop",
                 "run",
                 "logs",

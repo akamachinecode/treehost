@@ -146,7 +146,7 @@ fn an_agent_gets_its_worktrees_address_and_runs_its_tests() {
             .contains("preview")
     );
     let tools = mcp.request("tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 9);
 
     // Wait for the project to be found.
     let deadline = Instant::now() + Duration::from_secs(30);

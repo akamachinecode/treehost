@@ -10,6 +10,7 @@
 //! instances between states. The service does the rest.
 
 pub mod address;
+pub mod cause;
 pub mod check;
 pub mod launch;
 pub mod order;

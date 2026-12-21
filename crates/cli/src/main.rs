@@ -367,6 +367,7 @@ fn service(home: Home, port: Option<u16>) -> Result<ExitCode, String> {
             sup.clone(),
             port,
         ));
+        tokio::spawn(treehost_service::camera::run(home.clone(), sup.clone()));
         tokio::select! {
             r = treehost_service::api::serve(home.clone(), sup, port) => r.map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AddrInUse {

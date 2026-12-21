@@ -13,6 +13,7 @@ name = "treehost"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 dirs = "7.0.0"
 treehost-core = { path = "../core" }

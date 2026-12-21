@@ -16,7 +16,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
@@ -92,6 +92,14 @@ fn router(app: App) -> Router {
         .route("/projects/{p}/dekit", get(dekit_import))
         .route("/projects/{p}/icon", get(project_icon))
         .route("/projects/{p}/folders", get(folders))
+        .route("/projects/{p}/pages", put(put_pages))
+        .route("/projects/{p}/worktrees/{w}", delete(remove))
+        .route("/projects/{p}/worktrees/{w}/seen", post(seen))
+        .route("/projects/{p}/worktrees/{w}/changes", get(changes))
+        .route(
+            "/projects/{p}/worktrees/{w}/picture",
+            get(picture).post(take_picture),
+        )
         .route("/projects/{p}/worktrees/{w}/start", post(start))
         .route("/projects/{p}/worktrees/{w}/stop", post(stop))
         .route("/projects/{p}/worktrees/{w}/restart", post(restart))
@@ -664,6 +672,122 @@ async fn keep(
     Json(b): Json<KeepBody>,
 ) -> Response {
     match app.sup.keep_running(&p, &w, b.keep).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(r) => refusal(r),
+    }
+}
+
+#[derive(Deserialize)]
+struct PagesBody {
+    pages: Vec<String>,
+}
+
+async fn put_pages(
+    AxState(app): AxState<App>,
+    UrlPath(p): UrlPath<String>,
+    Json(b): Json<PagesBody>,
+) -> Response {
+    done(app.sup.set_pages(&p, b.pages).await)
+}
+
+async fn seen(AxState(app): AxState<App>, UrlPath((p, w)): UrlPath<(String, String)>) -> Response {
+    done(app.sup.mark_looked(&p, &w).await)
+}
+
+async fn remove(
+    AxState(app): AxState<App>,
+    headers: HeaderMap,
+    UrlPath((p, w)): UrlPath<(String, String)>,
+) -> Response {
+    done(app.sup.remove_worktree(&p, &w, &who(&headers)).await)
+}
+
+/// Everything a branch changes: its commits and its files.
+async fn changes(
+    AxState(app): AxState<App>,
+    UrlPath((p, w)): UrlPath<(String, String)>,
+) -> Response {
+    let Some(view) = worktree(&app, &p, &w).await else {
+        return error(StatusCode::NOT_FOUND, "not_found", "No such worktree");
+    };
+    match tokio::task::spawn_blocking(move || crate::work::changes(&view.path)).await {
+        Ok(c) => Json(c).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &e.to_string()),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct TakeBody {
+    page: Option<String>,
+}
+
+async fn take_picture(
+    AxState(app): AxState<App>,
+    UrlPath((p, w)): UrlPath<(String, String)>,
+    body: Option<Json<TakeBody>>,
+) -> Response {
+    let page = body.and_then(|b| b.0.page);
+    done(app.sup.want_picture(&p, &w, page).await)
+}
+
+#[derive(Deserialize)]
+struct PictureQuery {
+    /// The page: `/` unless told.
+    page: Option<String>,
+    /// `phone`, or `desktop` unless told.
+    size: Option<String>,
+    /// `seen`: how it was when the user last looked.
+    when: Option<String>,
+}
+
+/// What a worktree's page looks like.
+async fn picture(
+    AxState(app): AxState<App>,
+    UrlPath((p, w)): UrlPath<(String, String)>,
+    Query(q): Query<PictureQuery>,
+) -> Response {
+    let project = match find_project(&app, &p).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(view) = project
+        .worktrees
+        .iter()
+        .find(|x| x.key == w || x.label == w)
+    else {
+        return error(StatusCode::NOT_FOUND, "not_found", "No such worktree");
+    };
+    let page = q
+        .page
+        .or_else(|| project.pages.first().cloned())
+        .unwrap_or_else(|| "/".into());
+    let file = crate::camera::file(
+        &app.home,
+        &project.id,
+        &view.key,
+        &page,
+        q.size.as_deref() == Some("phone"),
+        q.when.as_deref() == Some("seen"),
+    );
+    match tokio::fs::read(&file).await {
+        Ok(bytes) => (
+            [
+                (
+                    header::CONTENT_TYPE,
+                    crate::camera::mime(&bytes).unwrap_or("application/octet-stream"),
+                ),
+                // The window adds the picture's time to its address.
+                (header::CACHE_CONTROL, "private, max-age=86400"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => error(StatusCode::NOT_FOUND, "not_found", "No picture yet"),
+    }
+}
+
+fn done(r: Result<(), Refusal>) -> Response {
+    match r {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(r) => refusal(r),
     }

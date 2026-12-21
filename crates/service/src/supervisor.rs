@@ -9,15 +9,18 @@ use crate::procs;
 use crate::ready;
 use crate::scan;
 use crate::settings::Settings;
-use crate::store::{Activity, ProjectFile, RunRecord, RunStatus, log_activity, now};
+use crate::store::{Activity, Picture, ProjectFile, RunRecord, RunStatus, log_activity, now};
 use crate::view::{
-    ChangeView, InstanceView, ProblemView, ProjectView, ProxyView, Snapshot, Update, WorktreeView,
+    CameraView, ChangeView, InstanceView, ProblemView, ProjectView, ProxyView, Snapshot, Update,
+    WorktreeView,
 };
+use crate::work::{self, Work};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use treehost_core::address::{host, label, unique_labels};
 use treehost_core::launch::{self, PackageManager, Sibling};
 use treehost_core::order;
@@ -31,6 +34,12 @@ pub type Key = (String, String, StepId);
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// How deep folders are searched for repositories.
 const SEARCH_DEPTH: usize = 4;
+/// How many worktrees git looks at at the same time.
+const READERS: usize = 4;
+/// How often a running worktree's picture is taken again while files change.
+const PICTURE_EVERY: u64 = 45;
+/// How many pages of a project are pictured at most.
+const MAX_PAGES: usize = 8;
 
 /// A way to talk to the supervisor. Cheap to clone.
 #[derive(Clone)]
@@ -145,6 +154,40 @@ enum Cmd {
     Touch {
         host: String,
     },
+    Looked {
+        project: String,
+        worktree: String,
+        reply: Option<Reply<()>>,
+    },
+    SetPages {
+        project: String,
+        pages: Vec<String>,
+        reply: Reply<()>,
+    },
+    Work {
+        project: String,
+        worktree: String,
+        work: Option<Work>,
+    },
+    Settings(oneshot::Sender<Settings>),
+    Camera(CameraView),
+    WantPicture {
+        project: String,
+        worktree: String,
+        page: Option<String>,
+        reply: Reply<()>,
+    },
+    NextPicture(oneshot::Sender<Option<PictureJob>>),
+    PictureTaken {
+        job: Box<PictureJob>,
+        result: Result<Vec<Picture>, String>,
+    },
+    Log {
+        who: String,
+        what: String,
+        project: String,
+        worktree: Option<String>,
+    },
     Resolve {
         host: String,
         reply: oneshot::Sender<Option<Route>>,
@@ -192,6 +235,29 @@ pub struct Route {
     pub state: State,
 }
 
+/// A worktree whose pictures are wanted.
+#[derive(Clone, Debug)]
+pub struct PictureJob {
+    /// The project's id.
+    pub project: String,
+    /// The worktree's key.
+    pub worktree: String,
+    /// The address of its first page, without a path.
+    pub url: String,
+    /// The port of its main step.
+    pub port: Option<u16>,
+    /// The fingerprint of the proxy's key.
+    pub pin: Option<String>,
+    /// The pages, as paths.
+    pub pages: Vec<String>,
+    /// The commit it is at.
+    pub commit: String,
+    /// When the user last looked at it.
+    pub seen_at: u64,
+    /// The pictures it has.
+    pub before: Vec<Picture>,
+}
+
 impl Handle {
     /// Starts the supervisor: loads projects, adopts what still runs, and
     /// begins watching folders.
@@ -214,6 +280,8 @@ impl Handle {
             last_scan: None,
             dirty_instances: false,
             pending_fingerprints: BTreeMap::new(),
+            camera: CameraView::default(),
+            readers: Arc::new(Semaphore::new(READERS)),
         };
         tokio::spawn(sup.run(rx));
         let handle = Handle { tx, updates };
@@ -400,6 +468,150 @@ impl Handle {
         });
     }
 
+    /// The user looked at a worktree: what it holds now is no longer news.
+    pub fn looked(&self, project: &str, worktree: &str) {
+        let _ = self.tx.try_send(Cmd::Looked {
+            project: project.to_owned(),
+            worktree: worktree.to_owned(),
+            reply: None,
+        });
+    }
+
+    /// The same, for the API: it says when the worktree does not exist.
+    pub async fn mark_looked(&self, project: &str, worktree: &str) -> Result<(), Refusal> {
+        self.ask(|reply| Cmd::Looked {
+            project: project.into(),
+            worktree: worktree.into(),
+            reply: Some(reply),
+        })
+        .await
+    }
+
+    /// Sets the pages Treehost takes pictures of.
+    pub async fn set_pages(&self, project: &str, pages: Vec<String>) -> Result<(), Refusal> {
+        self.ask(|reply| Cmd::SetPages {
+            project: project.into(),
+            pages,
+            reply,
+        })
+        .await
+    }
+
+    /// Removes a worktree's folder, once its apps have stopped. Its branch
+    /// stays. Git refuses when it holds changes that are not committed.
+    pub async fn remove_worktree(
+        &self,
+        project: &str,
+        worktree: &str,
+        who: &str,
+    ) -> Result<(), Refusal> {
+        let find = |snap: Snapshot| {
+            let p = snap
+                .projects
+                .into_iter()
+                .find(|p| p.id == project || p.label == project)?;
+            let w = p
+                .worktrees
+                .iter()
+                .find(|w| w.key == worktree || w.label == worktree)?
+                .clone();
+            Some((p, w))
+        };
+        let (p, w) = find(self.snapshot().await)
+            .ok_or_else(|| Refusal::not_found(format!("No worktree “{worktree}”")))?;
+        if w.main {
+            return Err(Refusal::invalid("The main checkout stays"));
+        }
+        // Ask first, so a refusal does not stop what runs.
+        let folder = w.path.clone();
+        let dirty = tokio::task::spawn_blocking(move || work::uncommitted(&folder).len())
+            .await
+            .unwrap_or(0);
+        if dirty > 0 {
+            let (files, has) = if dirty == 1 {
+                ("file", "has")
+            } else {
+                ("files", "have")
+            };
+            return Err(Refusal::invalid(format!(
+                "{dirty} {files} {has} changes that are not committed"
+            )));
+        }
+        self.stop_steps(&p.id, &w.key, None, who).await?;
+        let deadline = Instant::now() + STOP_GRACE + Duration::from_secs(3);
+        while Instant::now() < deadline
+            && find(self.snapshot().await).is_some_and(|(_, w)| {
+                w.instances
+                    .values()
+                    .any(|i| (i.state.is_active() || i.state == State::Stopping) && !i.external)
+            })
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let (main, folder) = (p.path.clone(), w.path.clone());
+        tokio::task::spawn_blocking(move || work::remove(&main, &folder))
+            .await
+            .map_err(|e| Refusal::invalid(e.to_string()))?
+            .map_err(Refusal::invalid)?;
+        let _ = self
+            .tx
+            .send(Cmd::Log {
+                who: who.to_owned(),
+                what: format!("removed the worktree {}", w.label),
+                project: p.id.clone(),
+                worktree: None,
+            })
+            .await;
+        let _ = self.tx.send(Cmd::Tick).await;
+        Ok(())
+    }
+
+    /// The settings, or `None` when the service is stopping.
+    pub async fn settings(&self) -> Option<Settings> {
+        let (reply, rx) = oneshot::channel();
+        let _ = self.tx.send(Cmd::Settings(reply)).await;
+        rx.await.ok()
+    }
+
+    /// Reports which browser takes the pictures.
+    pub async fn set_camera(&self, camera: CameraView) {
+        let _ = self.tx.send(Cmd::Camera(camera)).await;
+    }
+
+    /// Asks for new pictures of a worktree that runs, and of one more page.
+    pub async fn want_picture(
+        &self,
+        project: &str,
+        worktree: &str,
+        page: Option<String>,
+    ) -> Result<(), Refusal> {
+        self.ask(|reply| Cmd::WantPicture {
+            project: project.into(),
+            worktree: worktree.into(),
+            page,
+            reply,
+        })
+        .await
+    }
+
+    /// The next worktree to picture, if any.
+    pub async fn next_picture(&self) -> Option<PictureJob> {
+        let (reply, rx) = oneshot::channel();
+        let _ = self.tx.send(Cmd::NextPicture(reply)).await;
+        rx.await.ok().flatten()
+    }
+
+    /// Reports the pictures of a job.
+    pub async fn picture_taken(&self, job: PictureJob, result: Result<Vec<Picture>, String>) {
+        let _ = self
+            .tx
+            .send(Cmd::PictureTaken {
+                job: Box::new(job),
+                result,
+            })
+            .await;
+    }
+
     /// Where a host name goes.
     pub async fn resolve(&self, host: &str) -> Option<Route> {
         let (reply, rx) = oneshot::channel();
@@ -433,9 +645,11 @@ struct Project {
     pm: Option<PackageManager>,
     file: ProjectFile,
     worktrees: Vec<Wt>,
+    /// Changes when the main branch may have moved, here or on the server.
+    stamp: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 struct Wt {
     key: String,
     label: String,
@@ -443,6 +657,26 @@ struct Wt {
     path: PathBuf,
     main: bool,
     last_active: u64,
+    /// The last activity the window was told about.
+    told_active: u64,
+    work: Option<Work>,
+    /// What git's files looked like when `work` was read.
+    stamp: u64,
+    /// When `work` was last read.
+    read_at: u64,
+    reading: bool,
+    picture: PictureState,
+}
+
+/// Where a worktree's pictures are.
+#[derive(Clone, Debug, Default)]
+struct PictureState {
+    wanted: bool,
+    /// A page asked for once, besides the project's.
+    extra: Option<String>,
+    taking: bool,
+    tries: u32,
+    tried_at: u64,
 }
 
 #[derive(Debug)]
@@ -509,6 +743,8 @@ struct Sup {
     dirty_instances: bool,
     /// Fingerprints of once-steps now running, saved when they succeed.
     pending_fingerprints: BTreeMap<Key, String>,
+    camera: CameraView,
+    readers: Arc<Semaphore>,
 }
 
 impl Sup {
@@ -631,9 +867,71 @@ impl Sup {
                         .get_mut(&p)
                         .and_then(|pr| pr.worktrees.iter_mut().find(|x| x.key == w))
                 {
-                    wt.last_active = now();
+                    // The window shows when it stops: tell it now and then, not on
+                    // every request.
+                    let t = now();
+                    let tell = t.saturating_sub(wt.told_active) >= 30;
+                    wt.last_active = t;
+                    if tell {
+                        wt.told_active = t;
+                        self.emit_worktree(&p, &w);
+                    }
                 }
             }
+            Cmd::Looked {
+                project,
+                worktree,
+                reply,
+            } => {
+                let r = self.looked(&project, &worktree);
+                if let Some(reply) = reply {
+                    let _ = reply.send(r);
+                }
+            }
+            Cmd::SetPages {
+                project,
+                pages,
+                reply,
+            } => {
+                let r = self.set_pages(&project, pages);
+                let _ = reply.send(r);
+            }
+            Cmd::Work {
+                project,
+                worktree,
+                work,
+            } => self.on_work(&project, &worktree, work),
+            Cmd::Settings(reply) => {
+                let _ = reply.send(self.settings.clone());
+            }
+            Cmd::Camera(view) => {
+                if view != self.camera {
+                    self.camera = view;
+                    self.emit_snapshot();
+                }
+            }
+            Cmd::WantPicture {
+                project,
+                worktree,
+                page,
+                reply,
+            } => {
+                let r = self.want_picture(&project, &worktree, page);
+                let _ = reply.send(r);
+            }
+            Cmd::NextPicture(reply) => {
+                let job = self.next_picture();
+                if let Err(Some(job)) = reply.send(job) {
+                    self.picture_state(&job.project, &job.worktree, |s| s.taking = false);
+                }
+            }
+            Cmd::PictureTaken { job, result } => self.on_picture(*job, result),
+            Cmd::Log {
+                who,
+                what,
+                project,
+                worktree,
+            } => self.activity(&who, what, Some(&project), worktree, None),
             Cmd::Resolve { host, reply } => {
                 let route = self.route_for(&host).map(|(p, w, step)| {
                     let key = (p.clone(), w.clone(), step.clone());
@@ -742,7 +1040,7 @@ impl Sup {
             let Some(main) = git::main_checkout(&common) else {
                 continue;
             };
-            let file = match ProjectFile::load(&self.home, &id) {
+            let mut file = match ProjectFile::load(&self.home, &id) {
                 Some(f) => f,
                 None => {
                     let mut f = ProjectFile {
@@ -770,6 +1068,10 @@ impl Sup {
                     f
                 }
             };
+            if file.known_since == 0 {
+                file.known_since = now();
+                file.save(&self.home, &id);
+            }
             let name = main
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -785,6 +1087,7 @@ impl Sup {
                     main,
                     file,
                     worktrees: Vec::new(),
+                    stamp: 0,
                 },
             );
             changed = true;
@@ -884,18 +1187,20 @@ impl Sup {
                         .unwrap_or_else(|| label(&i.path.to_string_lossy()))
                 };
                 let key = id_for(&i.path);
-                let last = p
-                    .worktrees
-                    .iter()
-                    .find(|w| w.key == key)
-                    .map_or_else(now, |w| w.last_active);
+                let old = p.worktrees.iter().find(|w| w.key == key);
                 Wt {
                     key,
                     label,
                     branch: i.branch.clone(),
                     path: i.path.clone(),
                     main: i.main,
-                    last_active: last,
+                    last_active: old.map_or_else(now, |w| w.last_active),
+                    told_active: old.map_or(0, |w| w.told_active),
+                    work: old.and_then(|w| w.work.clone()),
+                    stamp: old.map_or(0, |w| w.stamp),
+                    read_at: old.map_or(0, |w| w.read_at),
+                    reading: old.is_some_and(|w| w.reading),
+                    picture: old.map(|w| w.picture.clone()).unwrap_or_default(),
                 }
             })
             .collect();
@@ -936,6 +1241,7 @@ impl Sup {
             }
             self.instances.retain(|k, _| !(k.0 == pid && k.1 == w));
             self.runs.retain(|k, _| !(k.0 == pid && k.1 == w));
+            self.forget_worktree(&pid, &w);
         }
         if emit {
             self.emit_project(&pid);
@@ -967,6 +1273,7 @@ impl Sup {
         for id in ids {
             self.refresh_worktrees(&id, true);
         }
+        self.read_work();
         if self
             .last_scan
             .is_none_or(|t| t.elapsed() > Duration::from_secs(30))
@@ -976,15 +1283,331 @@ impl Sup {
         self.idle_check();
     }
 
+    // ---- what each branch holds, and looks like --------------------------------
+
+    /// Asks git about the worktrees with news: at once when their git files
+    /// changed, and now and then for files saved without a commit, more often
+    /// the more recent the work.
+    fn read_work(&mut self) {
+        let t = now();
+        for p in self.projects.values_mut() {
+            // A merge or a fetch changes what every branch is ahead of.
+            let shared: u64 = ["HEAD", "logs/HEAD", "FETCH_HEAD", "packed-refs"]
+                .iter()
+                .filter_map(|f| std::fs::metadata(p.common.join(f)).ok()?.modified().ok())
+                .filter_map(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                .fold(1, |a, d| {
+                    a.wrapping_mul(31).wrapping_add(d.as_nanos() as u64)
+                });
+            let moved = std::mem::replace(&mut p.stamp, shared) != shared;
+            for w in &mut p.worktrees {
+                if w.reading {
+                    continue;
+                }
+                let stamp = work::stamp(&w.path);
+                let quiet = t.saturating_sub(w.work.as_ref().map_or(0, |x| x.changed_at));
+                let every = match quiet {
+                    0..3_600 => 20,
+                    3_600..86_400 => 120,
+                    _ => 1_800,
+                };
+                let due = t.saturating_sub(w.read_at) >= every;
+                if stamp == w.stamp && !moved && !due {
+                    continue;
+                }
+                w.stamp = stamp;
+                w.read_at = t;
+                w.reading = true;
+                let (tx, readers) = (self.tx.clone(), self.readers.clone());
+                let (project, worktree) = (p.id.clone(), w.key.clone());
+                let (path, branch, main) = (w.path.clone(), w.branch.clone(), w.main);
+                tokio::spawn(async move {
+                    let _turn = readers.acquire_owned().await;
+                    let work = tokio::task::spawn_blocking(move || {
+                        work::read(&path, branch.as_deref(), main)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    let _ = tx
+                        .send(Cmd::Work {
+                            project,
+                            worktree,
+                            work,
+                        })
+                        .await;
+                });
+            }
+        }
+    }
+
+    fn on_work(&mut self, project: &str, worktree: &str, work: Option<Work>) {
+        let Some(w) = self.wt_mut(project, worktree) else {
+            return;
+        };
+        w.reading = false;
+        if w.work != work {
+            w.work = work;
+            self.emit_worktree(project, worktree);
+        }
+    }
+
+    fn wt_mut(&mut self, project: &str, key: &str) -> Option<&mut Wt> {
+        self.projects
+            .get_mut(project)?
+            .worktrees
+            .iter_mut()
+            .find(|w| w.key == key)
+    }
+
+    /// Whether a worktree has work of its own from after the user's last look.
+    fn unseen(p: &Project, w: &Wt) -> bool {
+        let Some(work) = w.work.as_ref().filter(|x| !w.main && !x.merged) else {
+            return false;
+        };
+        let seen = p.file.seen.get(&w.key).copied().unwrap_or(0);
+        (work.ahead > 0 || work.uncommitted > 0) && work.changed_at > seen.max(p.file.known_since)
+    }
+
+    fn looked(&mut self, project: &str, worktree: &str) -> Result<(), Refusal> {
+        let (pid, wkey) = self.find_wt(project, worktree)?;
+        let p = self.projects.get_mut(&pid).expect("found above");
+        let t = now();
+        let was = p.file.seen.insert(wkey.clone(), t).unwrap_or(0);
+        // A page load every few seconds need not write the file each time.
+        if t.saturating_sub(was) > 5 {
+            p.file.save(&self.home, &pid);
+            self.emit_worktree(&pid, &wkey);
+        }
+        Ok(())
+    }
+
+    fn set_pages(&mut self, project: &str, pages: Vec<String>) -> Result<(), Refusal> {
+        let id = self.find_project(project)?.id.clone();
+        let mut clean: Vec<String> = Vec::new();
+        for page in pages {
+            if page.trim().is_empty() {
+                continue;
+            }
+            let path = page_path(&page)?;
+            if !clean.contains(&path) {
+                clean.push(path);
+            }
+        }
+        if clean.len() > MAX_PAGES {
+            return Err(Refusal::invalid(format!(
+                "Treehost takes pictures of {MAX_PAGES} pages at most"
+            )));
+        }
+        let p = self.projects.get_mut(&id).expect("found above");
+        p.file.pages = clean;
+        p.file.save(&self.home, &id);
+        self.emit_project(&id);
+        Ok(())
+    }
+
+    fn pages(p: &Project) -> Vec<String> {
+        if p.file.pages.is_empty() {
+            vec!["/".to_owned()]
+        } else {
+            p.file.pages.clone()
+        }
+    }
+
+    fn picture_state(&mut self, project: &str, worktree: &str, f: impl Fn(&mut PictureState)) {
+        if let Some(w) = self.wt_mut(project, worktree) {
+            f(&mut w.picture);
+            self.emit_worktree(project, worktree);
+        }
+    }
+
+    /// The main step's instance of a worktree, when it is ready.
+    fn main_ready(&self, p: &Project, w: &Wt) -> Option<&Inst> {
+        let main = p.file.recipe.main_step()?;
+        self.instances
+            .get(&(p.id.clone(), w.key.clone(), main.id.clone()))
+            .filter(|i| i.state == State::Ready)
+    }
+
+    fn want_picture(
+        &mut self,
+        project: &str,
+        worktree: &str,
+        page: Option<String>,
+    ) -> Result<(), Refusal> {
+        let page = page.as_deref().map(page_path).transpose()?;
+        let (pid, wkey) = self.find_wt(project, worktree)?;
+        let p = &self.projects[&pid];
+        let w = self.wt(&pid, &wkey).expect("found above");
+        if !self.settings.pictures {
+            return Err(Refusal::invalid("Pictures are turned off in Settings"));
+        }
+        if self.camera.browser.is_none() {
+            return Err(Refusal::invalid(
+                "Pictures need Chrome, Edge, Brave, Chromium or Firefox on this computer",
+            ));
+        }
+        if self.main_ready(p, w).is_none() {
+            return Err(Refusal::invalid(
+                "It is not running: open it first, and its picture follows",
+            ));
+        }
+        self.picture_state(&pid, &wkey, |s| {
+            s.wanted = true;
+            s.extra = page.clone();
+            s.tries = 0;
+        });
+        Ok(())
+    }
+
+    /// Picks the worktree whose pictures are most out of date, and marks it.
+    fn next_picture(&mut self) -> Option<PictureJob> {
+        if !self.settings.pictures {
+            return None;
+        }
+        let t = now();
+        let mut best: Option<(bool, u64, PictureJob)> = None;
+        for p in self.projects.values() {
+            for w in &p.worktrees {
+                let Some(inst) = self.main_ready(p, w) else {
+                    continue;
+                };
+                let s = &w.picture;
+                if s.taking || (s.tries > 0 && (s.tries > 4 || t < s.tried_at + 30)) {
+                    continue;
+                }
+                let mut pages = Self::pages(p);
+                let have = p.file.pictures.get(&w.key).map_or(&[][..], Vec::as_slice);
+                let oldest = pages
+                    .iter()
+                    .map(|page| have.iter().find(|h| h.page == *page).map_or(0, |h| h.at))
+                    .min()
+                    .unwrap_or(0);
+                let commit = w
+                    .work
+                    .as_ref()
+                    .map(|x| x.commit.clone())
+                    .unwrap_or_default();
+                let changed = w.work.as_ref().map_or(0, |x| x.changed_at);
+                let due = s.wanted
+                    || oldest == 0
+                    || (oldest < inst.since && t > inst.since)
+                    || (changed > oldest && t >= changed + 3 && t >= oldest + PICTURE_EVERY)
+                    || (!commit.is_empty()
+                        && have
+                            .iter()
+                            .any(|h| h.commit != commit && pages.contains(&h.page))
+                        && t >= oldest + PICTURE_EVERY);
+                if !due {
+                    continue;
+                }
+                let main = p.file.recipe.main_step()?;
+                let Some(url) = self.url(&p.id, &w.key, main, inst.port) else {
+                    continue;
+                };
+                if let Some(extra) = s.extra.clone().filter(|x| !pages.contains(x)) {
+                    pages.push(extra);
+                }
+                // Asked for first, then the oldest.
+                if best
+                    .as_ref()
+                    .is_some_and(|(wanted, at, _)| (!wanted, *at) <= (!s.wanted, oldest))
+                {
+                    continue;
+                }
+                best = Some((
+                    s.wanted,
+                    oldest,
+                    PictureJob {
+                        project: p.id.clone(),
+                        worktree: w.key.clone(),
+                        url,
+                        port: inst.port,
+                        pin: self.proxy.pin.clone(),
+                        pages,
+                        commit,
+                        seen_at: p.file.seen.get(&w.key).copied().unwrap_or(0),
+                        before: have.to_vec(),
+                    },
+                ));
+            }
+        }
+        let (_, _, job) = best?;
+        self.picture_state(&job.project, &job.worktree, |s| s.taking = true);
+        Some(job)
+    }
+
+    fn on_picture(&mut self, job: PictureJob, result: Result<Vec<Picture>, String>) {
+        let t = now();
+        match result {
+            Ok(new) => {
+                let Some(p) = self.projects.get_mut(&job.project) else {
+                    return;
+                };
+                let pages = Self::pages(p);
+                let have = p.file.pictures.entry(job.worktree.clone()).or_default();
+                have.retain(|h| pages.contains(&h.page) && !new.iter().any(|n| n.page == h.page));
+                have.extend(new);
+                have.sort_by_key(|h| {
+                    pages
+                        .iter()
+                        .position(|x| *x == h.page)
+                        .unwrap_or(usize::MAX)
+                });
+                p.file.save(&self.home, &job.project);
+                self.picture_state(&job.project, &job.worktree, |s| {
+                    *s = PictureState::default();
+                });
+            }
+            Err(_) => self.picture_state(&job.project, &job.worktree, |s| {
+                s.taking = false;
+                s.wanted = false;
+                s.tries += 1;
+                s.tried_at = t;
+            }),
+        }
+    }
+
+    /// Drops what is kept about a worktree that is gone.
+    fn forget_worktree(&mut self, project: &str, worktree: &str) {
+        let _ = std::fs::remove_dir_all(self.home.pictures(project, worktree));
+        if let Some(p) = self.projects.get_mut(project) {
+            let seen = p.file.seen.remove(worktree).is_some();
+            let pictures = p.file.pictures.remove(worktree).is_some();
+            if seen || pictures {
+                p.file.save(&self.home, project);
+            }
+        }
+    }
+
+    /// How many seconds without a request stop a worktree.
+    fn idle_limit(&self) -> u64 {
+        // TREEHOST_IDLE_SECONDS shortens the wait, for tests.
+        std::env::var("TREEHOST_IDLE_SECONDS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(u64::from(self.settings.idle_minutes) * 60)
+    }
+
+    /// When a worktree that runs will stop for being idle.
+    fn stops_at(&self, p: &Project, w: &Wt) -> Option<u64> {
+        if !self.proxy.running
+            || self.settings.idle_minutes == 0
+            || p.file.keep_running.contains(&w.key)
+        {
+            return None;
+        }
+        self.instances
+            .iter()
+            .any(|(k, i)| k.0 == p.id && k.1 == w.key && i.state.is_active() && !i.external)
+            .then(|| w.last_active + self.idle_limit())
+    }
+
     fn idle_check(&mut self) {
         if !self.proxy.running || self.settings.idle_minutes == 0 {
             return;
         }
-        // TREEHOST_IDLE_SECONDS shortens the wait, for tests.
-        let limit = std::env::var("TREEHOST_IDLE_SECONDS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(u64::from(self.settings.idle_minutes) * 60);
+        let limit = self.idle_limit();
         let t = now();
         let mut idle: Vec<(String, String)> = Vec::new();
         for p in self.projects.values() {
@@ -2213,6 +2836,7 @@ impl Sup {
             projects,
             settings: self.settings.clone(),
             proxy: self.proxy.clone(),
+            camera: self.camera.clone(),
         }
     }
 
@@ -2239,6 +2863,7 @@ impl Sup {
                     summary: c.summary.clone(),
                 })
                 .collect(),
+            pages: Self::pages(p),
             worktrees: p
                 .worktrees
                 .iter()
@@ -2264,6 +2889,10 @@ impl Sup {
             } else {
                 Vec::new()
             };
+            let cause = match &state {
+                State::Failed { reason } => treehost_core::cause::cause(reason, &excerpt),
+                _ => None,
+            };
             instances.insert(
                 s.id.clone(),
                 InstanceView {
@@ -2273,6 +2902,7 @@ impl Sup {
                     pid: inst.and_then(|i| i.pid),
                     since: inst.map_or(0, |i| i.since),
                     external: inst.is_some_and(|i| i.external),
+                    cause,
                     excerpt,
                 },
             );
@@ -2310,8 +2940,13 @@ impl Sup {
             keep_running: p.file.keep_running.contains(&w.key),
             url,
             since,
+            stops_at: self.stops_at(p, w),
             instances,
             runs,
+            work: w.work.clone(),
+            unseen: Self::unseen(p, w),
+            pictures: p.file.pictures.get(&w.key).cloned().unwrap_or_default(),
+            taking_picture: w.picture.taking || w.picture.wanted,
         }
     }
 
@@ -2410,6 +3045,24 @@ impl Sup {
         }
         None
     }
+}
+
+/// A page as a path: `/pricing`, from `pricing` or a pasted address.
+fn page_path(page: &str) -> Result<String, Refusal> {
+    let page = page.trim();
+    let path = match page.split_once("://") {
+        Some((_, rest)) => rest.find('/').map_or("/", |i| &rest[i..]),
+        None => page,
+    };
+    let path = if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("/{path}")
+    };
+    if path.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(Refusal::invalid(format!("“{path}” is not a page's path")));
+    }
+    Ok(path)
 }
 
 enum NeedStatus {

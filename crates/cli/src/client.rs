@@ -127,6 +127,25 @@ impl Client {
         self.call("GET", path, None)
     }
 
+    /// GET a file: its type and its bytes.
+    pub fn file(&self, path: &str) -> Result<(String, Vec<u8>), String> {
+        let mut res = self
+            .req(self.agent.get(&format!("{}{path}", self.base)))
+            .call()
+            .map_err(|e| format!("Could not reach Treehost's service: {e}"))?;
+        if res.status().as_u16() >= 400 {
+            return Err(format!("HTTP {}", res.status().as_u16()));
+        }
+        let kind = res
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let bytes = res.body_mut().read_to_vec().map_err(|e| e.to_string())?;
+        Ok((kind, bytes))
+    }
+
     /// POST with a JSON body.
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
         self.call("POST", path, Some(body))

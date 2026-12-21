@@ -113,6 +113,7 @@ pub async fn run(home: Home, sup: Handle, api_port: u16) {
                         sup.set_proxy(ProxyView {
                             running: true,
                             port: Some(actual),
+                            pin: Some(resolver.pin()),
                             trusted,
                             problem,
                             ca_file: Some(ca.cert_path.clone()),
@@ -142,6 +143,7 @@ pub async fn run(home: Home, sup: Handle, api_port: u16) {
                 sup.set_proxy(ProxyView {
                     running: true,
                     port: Some(*actual),
+                    pin: Some(resolver.pin()),
                     trusted,
                     problem,
                     ca_file: Some(ca.cert_path.clone()),
@@ -260,10 +262,32 @@ async fn handle(shared: Arc<Shared>, req: Request<Incoming>, peer: SocketAddr) -
     if host == "treehost.localhost" {
         return forward(&shared, req, shared.api_port, peer).await;
     }
-    shared.sup.touch(&host);
+    let agent = req
+        .headers()
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let camera = agent.contains(crate::camera::MARK);
+    // A person at a browser: what they open counts as looked at.
+    let person = is_page_load(&req)
+        && !agent.contains("Headless")
+        && req
+            .headers()
+            .get("sec-fetch-dest")
+            .is_none_or(|d| d == "document");
+    if !camera {
+        shared.sup.touch(&host);
+    }
     let Some(route) = shared.sup.resolve(&host).await else {
         return unknown(&shared, &host).await;
     };
+    if camera {
+        // Pictures are of what runs: they never start anything.
+        return match route.port {
+            Some(port) => forward(&shared, req, port, peer).await,
+            None => text(StatusCode::SERVICE_UNAVAILABLE, "not running"),
+        };
+    }
     let path = req.uri().path().to_owned();
     if path == STATUS_PATH {
         return status(&shared, &route).await;
@@ -281,6 +305,9 @@ async fn handle(shared: Arc<Shared>, req: Request<Incoming>, peer: SocketAddr) -
         return text(StatusCode::ACCEPTED, "starting");
     }
     if let Some(port) = route.port {
+        if person {
+            shared.sup.looked(&route.project, &route.worktree);
+        }
         return forward(&shared, req, port, peer).await;
     }
     let failed = matches!(route.state, State::Failed { .. } | State::Blocked { .. });

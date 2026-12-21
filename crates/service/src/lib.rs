@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod ca;
+pub mod camera;
 pub mod dekit;
 pub mod git;
 pub mod home;
@@ -19,6 +20,7 @@ pub mod store;
 pub mod supervisor;
 pub mod trust;
 pub mod view;
+pub mod work;
 
 /// This build's version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
