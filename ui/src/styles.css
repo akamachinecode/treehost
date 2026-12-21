@@ -231,10 +231,6 @@ code,
   user-select: none;
 }
 
-:root[data-platform="macos"] .sidebar {
-  padding-top: 40px;
-}
-
 .sidebar-group {
   padding: var(--space-4) var(--space-3) var(--space-1);
   color: var(--text-3);

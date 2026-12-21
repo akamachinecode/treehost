@@ -737,6 +737,27 @@ impl Sup {
             );
             changed = true;
         }
+        // A recipe nobody has touched is proposed again, in case the
+        // repository could not be read the first time (a broken package.json).
+        let untouched: Vec<String> = self
+            .projects
+            .values()
+            .filter(|p| p.file.history.is_empty() && p.file.recipe == Recipe::default())
+            .map(|p| p.id.clone())
+            .collect();
+        for id in untouched {
+            let Some(p) = self.projects.get_mut(&id) else {
+                continue;
+            };
+            let proposal = scan::propose(&p.main);
+            if proposal != Recipe::default() {
+                p.pm = scan::package_manager(&p.main);
+                p.file
+                    .change_recipe(proposal, "Portplane", "Proposed from the repository".into());
+                p.file.save(&self.home, &id);
+                self.emit_project(&id);
+            }
+        }
         if changed {
             // Labels unique across projects, in order of their folders.
             let mut order: Vec<(&PathBuf, &String)> =
