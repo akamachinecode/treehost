@@ -18,7 +18,7 @@ Open `https://redesign.shop.localhost` and the `redesign` branch of your shop st
   <img src="docs/images/worktrees-light.png" alt="A project's worktrees, each with its address; one is open with its steps and a passing test run">
 </picture>
 
-> **Early development.** There are no packages to download yet: build it from source. It is developed on Linux. CI also runs every test on macOS, and on Windows the unit tests only: nobody uses it daily on either yet.
+> **Early development.** There are no packages to download yet: build it from source. It is developed on Linux. CI also runs the service and the CLI end to end on macOS, and their unit tests on Windows. Neither has daily use yet.
 
 ## Why
 
