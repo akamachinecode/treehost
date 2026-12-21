@@ -89,13 +89,13 @@ export function SettingsPage() {
             <div>.localhost addresses with HTTPS</div>
             <div className="help">
               {proxy.running
-                ? `Serving on port ${proxy.port ?? 443}${proxy.trusted ? "" : ". Your system does not trust its certificate yet"}.`
+                ? `Serving on port ${proxy.port ?? 443}${proxy.trusted ? "" : ". Your system does not trust its certificate yet"}.${proxy.problem ? ` ${proxy.problem}` : ""}`
                 : proxy.problem ?? (s.proxy ? "Starting…" : "Off: apps open at 127.0.0.1 and their port.")}
             </div>
           </div>
           <input type="checkbox" aria-label="Serve .localhost addresses" checked={s.proxy} onChange={(e) => void save({ ...s, proxy: e.target.checked })} />
         </div>
-        {proxy.ca_file && (!proxy.trusted || proxy.problem) ? (
+        {proxy.ca_file && (!proxy.trusted || (proxy.problem && navigator.userAgent.includes("Linux"))) ? (
           <div className="setting">
             <div>
               <div>Trust Treehost’s certificates</div>

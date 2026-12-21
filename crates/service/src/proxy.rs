@@ -101,10 +101,14 @@ pub async fn run(home: Home, sup: Handle, api_port: u16) {
                     .await
                 }
                 Some(port) => match listen(port, resolver.clone(), sup.clone(), api_port).await {
-                    Ok((actual, tasks)) => {
+                    Ok((actual, taken, tasks)) => {
                         tracing::info!(port = actual, "proxy listening");
                         let problem = (actual != port).then(|| {
-                            format!("Port {port} needs a permission this system does not give yet; addresses use port {actual}. Run “treehost trust” once to fix it.")
+                            if taken {
+                                format!("Another program already serves port {port}, so addresses use port {actual}.")
+                            } else {
+                                format!("Port {port} needs a permission this system does not give yet; addresses use port {actual}. Run “treehost trust” once to fix it.")
+                            }
                         });
                         sup.set_proxy(ProxyView {
                             running: true,
@@ -149,16 +153,37 @@ pub async fn run(home: Home, sup: Handle, api_port: u16) {
     }
 }
 
+/// Whether a program already answers on this port. A bind alone does not tell:
+/// on macOS, 127.0.0.1 can be bound while another program (a system-wide
+/// proxy) listens on every address, and would take its requests away.
+async fn is_served(port: u16) -> bool {
+    for host in ["127.0.0.1", "::1"] {
+        let attempt = tokio::net::TcpStream::connect((host, port));
+        if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(500), attempt).await {
+            return true;
+        }
+    }
+    false
+}
+
+/// Listens on `wanted`, else on the first fallback port that is free. Also
+/// returns whether another program had `wanted`.
 async fn listen(
     wanted: u16,
     resolver: Arc<Resolver>,
     sup: Handle,
     api_port: u16,
-) -> Result<(u16, Vec<JoinHandle<()>>), String> {
+) -> Result<(u16, bool, Vec<JoinHandle<()>>), String> {
     let mut tried = Vec::new();
+    let mut taken = false;
     for port in
         std::iter::once(wanted).chain(FALLBACK_PORTS.iter().copied().filter(|p| *p != wanted))
     {
+        if is_served(port).await {
+            taken |= port == wanted;
+            tried.push(format!("{port}: another program serves it"));
+            continue;
+        }
         match TcpListener::bind(("127.0.0.1", port)).await {
             Ok(v4) => {
                 // ring has no post-quantum key exchange; for a proxy on 127.0.0.1 that is
@@ -185,7 +210,7 @@ async fn listen(
                 if let Ok(v6) = TcpListener::bind(("::1", port)).await {
                     tasks.push(tokio::spawn(accept(v6, acceptor, shared)));
                 }
-                return Ok((port, tasks));
+                return Ok((port, taken, tasks));
             }
             Err(e) => tried.push(format!("{port}: {e}")),
         }

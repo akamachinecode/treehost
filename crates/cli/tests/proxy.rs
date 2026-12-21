@@ -363,3 +363,35 @@ fn addresses_that_always_work() {
             .all(|w| w["summary"] == "off")
     });
 }
+
+/// Another program (a system-wide proxy) listens on every address of the
+/// port in the settings: Treehost must leave it alone and use another one.
+#[test]
+fn a_port_another_program_serves_stays_its_own() {
+    let other = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+    let port = other.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for c in other.incoming() {
+            if c.is_err() || tx.send(()).is_err() {
+                return;
+            }
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("settings.json"),
+        json!({"folders": [], "proxy": true, "proxy_port": port}).to_string(),
+    )
+    .unwrap();
+    let svc = Service::start(dir.path());
+    let s = svc.wait("the proxy", |s| s["proxy"]["running"] == true);
+    assert_ne!(s["proxy"]["port"], port, "{}", s["proxy"]);
+    let problem = s["proxy"]["problem"].as_str().unwrap_or_default();
+    assert!(problem.starts_with("Another program"), "{problem}");
+    // Its clients still reach it.
+    while rx.try_recv().is_ok() {}
+    std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("the other program got the connection");
+}
