@@ -1,0 +1,18 @@
+[package]
+name = "portplane-core"
+description = "Portplane's model: projects, worktrees, recipes, start order, addresses and states. No input or output."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

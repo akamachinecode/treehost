@@ -1,0 +1,41 @@
+{
+  "steps": [
+    {
+      "id": "install",
+      "command": { "type": "exec", "argv": ["pnpm", "install", "--frozen-lockfile"] },
+      "kind": "once",
+      "ready": { "type": "finished" },
+      "when": { "type": "files_changed", "files": ["pnpm-lock.yaml"] }
+    },
+    {
+      "id": "db",
+      "folder": "infra",
+      "command": { "type": "exec", "argv": ["docker", "compose", "up", "db"] },
+      "kind": "service",
+      "ready": { "type": "port" },
+      "port": { "fixed": 5432 }
+    },
+    {
+      "id": "api",
+      "folder": "apps/api",
+      "command": { "type": "script", "name": "dev" },
+      "kind": "service",
+      "ready": { "type": "address", "path": "/health" },
+      "needs": ["install", "db"]
+    },
+    {
+      "id": "web",
+      "folder": "apps/web",
+      "command": { "type": "script", "name": "dev" },
+      "kind": "service",
+      "ready": { "type": "address" },
+      "needs": ["install", "api"],
+      "main": true
+    }
+  ],
+  "actions": [
+    { "id": "test", "command": { "type": "script", "name": "test" } },
+    { "id": "e2e", "folder": "apps/web", "command": { "type": "script", "name": "e2e" }, "needs": ["web"] },
+    { "id": "db-migrate", "folder": "apps/api", "command": { "type": "script", "name": "db:migrate" }, "needs": ["db"] }
+  ]
+}
