@@ -1,0 +1,24 @@
+# AGENTS.md
+
+Guidance for AI coding agents working on this repository (Claude Code, Codex, Cursor…).
+
+## What this is
+
+Treehost gives every git worktree an address that always works: it runs a project's dev servers from a recipe, in order, and serves them at `https://<step>.<worktree>.<project>.localhost` through its own proxy, starting them on visit and stopping them when idle. People use it through a window and a tray icon, the CLI, and agents through MCP. See [ADR-0001](docs/adr/0001-worktree-previews.md) (the concept), [ADR-0002](docs/adr/0002-rust-and-tauri.md) (Rust, Tauri) and [ADR-0003](docs/adr/0003-calm-interface.md) (how the interface looks and reads).
+
+Read `docs/field-notes.md` and the ADRs before changing architecture. New decisions become ADRs using the template in `docs/adr/README.md`; pending ones are in `docs/open-questions.md`.
+
+## Layout and commands
+
+- `crates/core`: the model, with no input or output: recipes, checks, start order, addresses, states, how a step is launched. Fully unit-tested.
+- `crates/service`: the background service as a library: discovery (`git.rs`), proposals and dekit import (`scan.rs`, `dekit.rs`), the supervisor actor (`supervisor.rs`), processes, ready checks, logs, the API (`api.rs`), the proxy and its certificate authority (`proxy.rs`, `ca.rs`, `trust.rs`).
+- `crates/cli`: the `treehost` binary: the CLI, `treehost service`, `treehost mcp`, `install`, `trust`. End-to-end tests in `crates/cli/tests/` drive the real binary.
+- `app/`: the Tauri window and tray, a client of the service. Outside the default workspace members: it needs the system web view's development files.
+- `ui/`: the React + Vite UI the service embeds from `ui/dist` (`pnpm -C ui build|test|typecheck|e2e`). Playwright tests in `ui/e2e/` run against the real service.
+- `mise run test|lint|e2e|build|app:build|app:bundle`. CI (`.github/workflows/ci.yml`) runs the same commands on Linux, macOS and Windows.
+- Environment: `TREEHOST_HOME` points the service and the CLI at another data folder; tests and development use it, so they never touch the installed one. `TREEHOST_LOGIN_SHELL=0` skips reading the login shell, and `TREEHOST_IDLE_SECONDS` shortens the idle time.
+
+## Rules
+
+- Everything in the repo is public and in English. Never commit names of clients, employers, private projects, hostnames or personal paths. Use generic examples (`web`, `api`, `my-monorepo`).
+- Commits: Conventional Commits, signed off (`git commit -s`).
