@@ -1360,13 +1360,22 @@ impl Sup {
             .find(|w| w.key == key)
     }
 
-    /// Whether a worktree has work of its own from after the user's last look.
-    fn unseen(p: &Project, w: &Wt) -> bool {
+    /// Whether something happened here after the user's last look: work of its
+    /// own, or a step that failed.
+    fn unseen(&self, p: &Project, w: &Wt) -> bool {
+        let looked = p.file.seen.get(&w.key).copied().unwrap_or(0);
+        if self.instances.iter().any(|(k, i)| {
+            k.0 == p.id
+                && k.1 == w.key
+                && matches!(i.state, State::Failed { .. })
+                && i.since > looked
+        }) {
+            return true;
+        }
         let Some(work) = w.work.as_ref().filter(|x| !w.main && !x.merged) else {
             return false;
         };
-        let seen = p.file.seen.get(&w.key).copied().unwrap_or(0);
-        (work.ahead > 0 || work.uncommitted > 0) && work.changed_at > seen.max(p.file.known_since)
+        (work.ahead > 0 || work.uncommitted > 0) && work.changed_at > looked.max(p.file.known_since)
     }
 
     fn looked(&mut self, project: &str, worktree: &str) -> Result<(), Refusal> {
@@ -2884,14 +2893,15 @@ impl Sup {
             } else {
                 None
             };
-            let excerpt = if matches!(state, State::Failed { .. }) {
-                logs::last_lines(&self.home.log(&p.id, &w.key, s.id.as_str()), 12)
-            } else {
-                Vec::new()
-            };
-            let cause = match &state {
-                State::Failed { reason } => treehost_core::cause::cause(reason, &excerpt),
-                _ => None,
+            let (cause, excerpt) = match &state {
+                State::Failed { reason } => {
+                    let lines = logs::last_lines(&self.home.log(&p.id, &w.key, s.id.as_str()), 60);
+                    (
+                        treehost_core::cause::cause(reason, &lines),
+                        treehost_core::cause::telling(&lines, 8),
+                    )
+                }
+                _ => (None, Vec::new()),
             };
             instances.insert(
                 s.id.clone(),
@@ -2944,7 +2954,7 @@ impl Sup {
             instances,
             runs,
             work: w.work.clone(),
-            unseen: Self::unseen(p, w),
+            unseen: self.unseen(p, w),
             pictures: p.file.pictures.get(&w.key).cloned().unwrap_or_default(),
             taking_picture: w.picture.taking || w.picture.wanted,
         }

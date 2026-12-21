@@ -38,8 +38,10 @@ const HOLD: Duration = Duration::from_secs(60);
 /// The path the starting page asks about its app.
 const STATUS_PATH: &str = "/.well-known/treehost/status";
 const START_PATH: &str = "/.well-known/treehost/start";
+const PICTURE_PATH: &str = "/.well-known/treehost/picture";
 
 struct Shared {
+    home: Home,
     sup: Handle,
     client: Client<HttpConnector, Incoming>,
     api_port: u16,
@@ -100,38 +102,40 @@ pub async fn run(home: Home, sup: Handle, api_port: u16) {
                     })
                     .await
                 }
-                Some(port) => match listen(port, resolver.clone(), sup.clone(), api_port).await {
-                    Ok((actual, taken, tasks)) => {
-                        tracing::info!(port = actual, "proxy listening");
-                        let problem = (actual != port).then(|| {
+                Some(port) => {
+                    match listen(&home, port, resolver.clone(), sup.clone(), api_port).await {
+                        Ok((actual, taken, tasks)) => {
+                            tracing::info!(port = actual, "proxy listening");
+                            let problem = (actual != port).then(|| {
                             if taken {
                                 format!("Another program already serves port {port}, so addresses use port {actual}.")
                             } else {
                                 format!("Port {port} needs a permission this system does not give yet; addresses use port {actual}. Run “treehost trust” once to fix it.")
                             }
                         });
-                        sup.set_proxy(ProxyView {
-                            running: true,
-                            port: Some(actual),
-                            pin: Some(resolver.pin()),
-                            trusted,
-                            problem,
-                            ca_file: Some(ca.cert_path.clone()),
-                        })
-                        .await;
-                        running = Some((port, actual, tasks));
+                            sup.set_proxy(ProxyView {
+                                running: true,
+                                port: Some(actual),
+                                pin: Some(resolver.pin()),
+                                trusted,
+                                problem,
+                                ca_file: Some(ca.cert_path.clone()),
+                            })
+                            .await;
+                            running = Some((port, actual, tasks));
+                        }
+                        Err(e) => {
+                            sup.set_proxy(ProxyView {
+                                problem: Some(e),
+                                ca_file: Some(ca.cert_path.clone()),
+                                trusted,
+                                ..Default::default()
+                            })
+                            .await;
+                            running = None;
+                        }
                     }
-                    Err(e) => {
-                        sup.set_proxy(ProxyView {
-                            problem: Some(e),
-                            ca_file: Some(ca.cert_path.clone()),
-                            trusted,
-                            ..Default::default()
-                        })
-                        .await;
-                        running = None;
-                    }
-                },
+                }
             }
         } else if let Some((w, actual, _)) = &running {
             // Keep the trust state fresh.
@@ -171,6 +175,7 @@ async fn is_served(port: u16) -> bool {
 /// Listens on `wanted`, else on the first fallback port that is free. Also
 /// returns whether another program had `wanted`.
 async fn listen(
+    home: &Home,
     wanted: u16,
     resolver: Arc<Resolver>,
     sup: Handle,
@@ -203,6 +208,7 @@ async fn listen(
                     .pool_idle_timeout(Duration::from_secs(30))
                     .build(HttpConnector::new());
                 let shared = Arc::new(Shared {
+                    home: home.clone(),
                     sup: sup.clone(),
                     client,
                     api_port,
@@ -291,6 +297,9 @@ async fn handle(shared: Arc<Shared>, req: Request<Incoming>, peer: SocketAddr) -
     let path = req.uri().path().to_owned();
     if path == STATUS_PATH {
         return status(&shared, &route).await;
+    }
+    if path == PICTURE_PATH {
+        return picture(&shared, &route).await;
     }
     if path == START_PATH && req.method() == Method::POST {
         let _ = shared
@@ -500,7 +509,12 @@ async fn status(shared: &Shared, route: &Route) -> Response<Body> {
         .flatten()
         .filter_map(|id| {
             let i = w.instances.get(id)?;
-            Some(serde_json::json!({ "id": id, "state": serde_json::to_value(&i.state).ok()?.get("state") }))
+            Some(serde_json::json!({
+                "id": id,
+                "state": serde_json::to_value(&i.state).ok()?.get("state"),
+                "since": i.since,
+                "cause": i.cause,
+            }))
         })
         .collect();
     let me = w.instances.get(&route.step);
@@ -561,43 +575,88 @@ fn port_suffix(port: u16) -> String {
     }
 }
 
-/// The page a browser sees while an app starts, or when it failed.
+/// How the branch looked when it last ran, for the page shown while it starts.
+async fn picture(shared: &Shared, route: &Route) -> Response<Body> {
+    let snap = shared.sup.snapshot().await;
+    let page = snap
+        .projects
+        .iter()
+        .find(|p| p.id == route.project)
+        .and_then(|p| p.pages.first().cloned())
+        .unwrap_or_else(|| "/".into());
+    let file = crate::camera::file(
+        &shared.home,
+        &route.project,
+        &route.worktree,
+        &page,
+        false,
+        false,
+    );
+    let Ok(bytes) = tokio::fs::read(&file).await else {
+        return text(StatusCode::NOT_FOUND, "no picture yet");
+    };
+    let mime = crate::camera::mime(&bytes).unwrap_or("application/octet-stream");
+    let mut r = Response::new(
+        Full::new(Bytes::from(bytes))
+            .map_err(|never| match never {})
+            .boxed(),
+    );
+    r.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// The page a browser sees while an app starts, or when it failed: how it
+/// looked the last time, its steps with their clocks, and then the app itself.
 fn page(status: StatusCode, host: &str, route: &Route, error: Option<&str>) -> Response<Body> {
     let failed = matches!(route.state, State::Failed { .. } | State::Blocked { .. });
     let title = if failed {
-        format!("{} did not start", route.step)
+        format!("{} didn’t start", route.step)
     } else {
-        format!("Starting {}", route.worktree_label)
+        "Starting".to_owned()
     };
     let body = format!(
-        r#"<h1 id="title">{}</h1>
+        r#"<figure id="last" hidden><img alt="How it looked the last time it ran" src="{picture}"><figcaption>How it looked last time</figcaption></figure>
+<h1 id="title">{}</h1>
 <p class="sub">{}</p>
-<ol id="steps"></ol>
+<p id="cause">{}</p>
+<ol id="steps" role="status"></ol>
 <pre id="excerpt" hidden></pre>
-<p id="error">{}</p>
 <p><button id="retry" hidden>Try again</button></p>"#,
         esc(&title),
         esc(host),
-        esc(error.unwrap_or(""))
+        esc(error.unwrap_or("")),
+        picture = PICTURE_PATH,
     );
     let script = format!(
-        r#"const S={status:?},T={start:?};
+        r#"const S={status:?},T={start:?},$=id=>document.getElementById(id);
+const img=$("last").firstChild,show=()=>{{$("last").hidden=!img.naturalWidth}};
+if(img.complete)show();else img.onload=show;
 let last=Date.now();
-const words={{off:"",waiting:"waiting",starting:"starting…",ready:"ready",done:"done",failed:"failed",blocked:"waiting for a step that failed",stopping:"stopping"}};
+const words={{waiting:"waiting",blocked:"waits for a step that failed",stopping:"stopping",failed:"didn’t start"}};
+const el=(t,c,x)=>{{const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}};
 async function tick(){{
   try{{
-    const r=await fetch(S,{{cache:"no-store"}}); const s=await r.json();
+    const r=await fetch(S,{{cache:"no-store"}}),s=await r.json();
     if(s.state==="ready"){{location.reload();return}}
-    document.getElementById("steps").innerHTML=s.steps.map(x=>`<li class="${{x.state}}"><span class="dot"></span>${{x.id}}<em>${{words[x.state]||""}}</em></li>`).join("");
-    const bad=s.state==="failed"||s.state==="blocked";
-    document.getElementById("retry").hidden=!bad;
-    const ex=document.getElementById("excerpt"); ex.hidden=!s.excerpt.length; ex.textContent=s.excerpt.join("\n");
-    if(bad){{document.getElementById("title").textContent="It did not start"}}
+    $("steps").replaceChildren(...s.steps.map(x=>{{
+      const li=el("li",x.state);
+      li.append(el("span","tick"),el("span","",x.id),el("em","",x.state==="starting"?Math.max(0,Math.round(Date.now()/1000-x.since))+" s":words[x.state]||""));
+      return li;
+    }}));
+    const bad=s.state==="failed"||s.state==="blocked",why=s.steps.find(x=>x.state==="failed");
+    $("retry").hidden=!bad;
+    $("excerpt").hidden=!bad||!s.excerpt.length;$("excerpt").textContent=s.excerpt.join("\n");
+    $("title").textContent=bad?(why?why.id:"It")+" didn’t start":"Starting";
+    if(bad||s.state==="starting")$("cause").textContent=bad&&why&&why.cause?why.cause[0].toUpperCase()+why.cause.slice(1)+".":"";
+    document.title=$("title").textContent;
     if(s.state==="off"&&Date.now()-last>4000){{last=Date.now();fetch(T,{{method:"POST"}})}}
   }}catch(e){{}}
   setTimeout(tick,400);
 }}
-document.getElementById("retry").onclick=async()=>{{await fetch(T,{{method:"POST"}});document.getElementById("title").textContent="Starting again";}};
+$("retry").onclick=async()=>{{$("retry").hidden=true;await fetch(T,{{method:"POST"}})}};
 tick();"#,
         status = STATUS_PATH,
         start = START_PATH
@@ -612,18 +671,25 @@ tick();"#,
     r
 }
 
+/// The look of the window (ui/src/styles.css), in one file.
 fn shell(title: &str, body: &str, script: &str) -> String {
     format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>{}</title>
 <style>
-:root{{color-scheme:light dark;--bg:light-dark(#fdfdfd,#121314);--ink:light-dark(#18181b,#ededef);--mute:light-dark(#5b5e67,#a1a4ac);--line:light-dark(#e9e9ec,#222327);--on:light-dark(#0e7843,#3dd68c);--busy:light-dark(#d99a1e,#e8b04e);--bad:light-dark(#bf3030,#f0696b);--code:light-dark(#f2f2f4,#1d1e21)}}
-body{{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif}}
-main{{max-width:620px;margin:14vh auto;padding:0 24px}}h1{{font-size:24px;margin:0 0 4px}}.sub{{color:var(--mute);margin:0 0 24px;font-family:ui-monospace,Menlo,monospace;font-size:13px}}
-ol{{list-style:none;padding:0;margin:0 0 20px;display:grid;gap:10px}}li{{display:flex;align-items:center;gap:10px}}li em{{color:var(--mute);font-style:normal;font-size:13px}}
-.dot{{width:8px;height:8px;border-radius:50%;background:var(--line)}}.ready .dot,.done .dot{{background:var(--on)}}.starting .dot,.waiting .dot{{background:var(--busy)}}.failed .dot,.blocked .dot{{background:var(--bad)}}
-pre{{background:var(--code);padding:12px;border-radius:8px;white-space:pre-wrap;font-size:12.5px;max-height:40vh;overflow:auto}}
-button{{font:inherit;padding:6px 14px;border-radius:8px;border:1px solid var(--line);background:var(--on);color:light-dark(#fff,#04190e);cursor:pointer}}
-ul{{padding-left:18px}}li span{{color:var(--mute);margin-left:8px}}a{{color:inherit}}#error{{color:var(--bad)}}
+:root{{color-scheme:light dark;--paper:light-dark(#f9fbf7,#212c25);--sunk:light-dark(#eef2eb,#1b251f);--ink:light-dark(#16211a,#eaf1eb);--ink-2:light-dark(#48564d,#b4c2b8);--line:light-dark(#d8dfd4,#35433a);--wood:light-dark(#a7b3a2,#56685c);--leaf:light-dark(#1b7345,#86d8a8);--leaf-ink:light-dark(#fff,#10291a);--amber:light-dark(#8a5300,#ebb964);--berry:light-dark(#b02a37,#ff9a96)}}
+*{{box-sizing:border-box}}[hidden]{{display:none!important}}
+body{{margin:0;min-height:100vh;display:grid;align-items:center;background:var(--paper);color:var(--ink);font:16px/1.5 "Atkinson Hyperlegible Next",-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}}
+main{{width:100%;max-width:640px;margin:0 auto;padding:32px 24px}}h1{{font-size:28px;line-height:1.2;margin:0}}
+code,pre,.sub{{font-family:"Atkinson Hyperlegible Mono",ui-monospace,Menlo,Consolas,monospace}}.sub{{color:var(--ink-2);margin:4px 0 0;font-size:14px;overflow-wrap:anywhere}}
+#cause{{margin:14px 0 0;font-size:17px}}#cause:empty{{display:none}}
+figure{{position:relative;margin:0 0 28px;aspect-ratio:16/10;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--line)}}figure img{{width:100%;height:100%;object-fit:cover;object-position:top;filter:grayscale(1)}}
+figcaption{{position:absolute;left:10px;bottom:10px;padding:3px 10px;border-radius:8px;background:var(--paper);box-shadow:0 0 0 1px var(--line);font-size:14px}}
+ol{{list-style:none;padding:0;margin:22px 0;display:grid;gap:9px}}ol li{{display:flex;align-items:center;gap:11px}}li em{{margin-left:auto;color:var(--ink-2);font-style:normal;font-variant-numeric:tabular-nums}}
+.tick{{width:18px;height:18px;border:2px solid var(--wood);border-radius:50%}}.ready .tick,.done .tick{{border-color:var(--leaf);background:var(--leaf)}}.starting .tick{{border-color:var(--amber);border-right-color:transparent;animation:t .9s linear infinite}}.failed .tick{{border-color:var(--berry);background:var(--berry)}}
+@keyframes t{{to{{rotate:1turn}}}}@media(prefers-reduced-motion:reduce){{.starting .tick{{animation:none}}}}
+pre{{background:var(--sunk);padding:13px 15px;border-radius:9px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13.5px;max-height:40vh;overflow:auto}}
+button{{font:inherit;font-weight:560;min-height:38px;padding:0 16px;border-radius:9px;border:0;background:var(--leaf);color:var(--leaf-ink);cursor:pointer}}:focus-visible{{outline:2px solid var(--leaf);outline-offset:2px}}
+ul{{list-style:none;padding:0}}ul li{{padding:8px 0;border-top:1px solid var(--line)}}ul li span{{color:var(--ink-2);margin-left:8px}}a{{color:inherit;text-underline-offset:3px;overflow-wrap:anywhere}}
 </style></head><body><main>{}</main><script>{}</script></body></html>"#,
         esc(title),
         body,

@@ -6,13 +6,11 @@
     <title>Treehost</title>
     <style>
       :root { color-scheme: light dark; }
-      body { margin: 0; height: 100vh; display: grid; place-items: center; background: light-dark(#f3f3f4, #0c0d0e); color: light-dark(#5b5e67, #a1a4ac); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
-      .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #e8b04e; margin-right: 8px; animation: pulse 1.1s ease-in-out infinite; }
-      @keyframes pulse { 50% { opacity: .35; } }
-      @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
+      body { margin: 0; height: 100vh; display: grid; place-items: center; background: light-dark(#e7ece4, #1a231d); color: light-dark(#48564d, #b4c2b8); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+      p { max-width: 44ch; text-align: center; }
     </style>
   </head>
   <body>
-    <p><span class="dot"></span><span id="msg">Starting Treehost’s service…</span></p>
+    <p id="msg" role="status">Starting Treehost’s service</p>
   </body>
 </html>

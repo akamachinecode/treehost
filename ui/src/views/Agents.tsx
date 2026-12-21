@@ -1,74 +1,103 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import { setActivity, useStore } from "../api/store";
-import type { Info } from "../api/types";
+import type { Activity, Info } from "../api/types";
 import { Icon } from "../components/Icon";
-import { attempt, toast } from "../components/ui";
+import { attempt, copy, Segmented, toast } from "../components/ui";
+import { title } from "../lib/desk";
 import { ago } from "../lib/format";
+import { useNow } from "../lib/now";
+import { href } from "../lib/route";
 
+type Agent = "claude" | "codex" | "cursor" | "other";
+
+/** What agents did here, and one line to connect another. */
 export function AgentsPage() {
   const { activity, snapshot } = useStore();
   const [info, setInfo] = useState<Info | null>(null);
+  const [agent, setAgent] = useState<Agent>("claude");
+  const now = useNow();
   useEffect(() => {
     void api.activity(100).then(setActivity, () => undefined);
     void api.info().then(setInfo, () => undefined);
   }, []);
   const exe = info?.exe ?? "treehost";
-  const config = JSON.stringify({ mcpServers: { treehost: { command: exe, args: ["mcp"] } } }, null, 2);
+  const quoted = /\s/.test(exe) ? JSON.stringify(exe) : exe;
+  const json = JSON.stringify({ mcpServers: { treehost: { command: exe, args: ["mcp"] } } }, null, 2);
+  const how: Record<Agent, { say: string; text: string }> = {
+    claude: { say: "Run this once in a terminal:", text: `claude mcp add --scope user treehost -- ${quoted} mcp` },
+    codex: { say: "Run this once in a terminal:", text: `codex mcp add treehost -- ${quoted} mcp` },
+    cursor: { say: "Add this to ~/.cursor/mcp.json:", text: json },
+    other: { say: "Any agent that speaks MCP takes this:", text: json },
+  };
   const projectId = (label?: string) => snapshot?.projects.find((p) => p.label === label)?.id;
 
   return (
-    <div className="page narrow">
-      <div className="page-head">
+    <article className="page narrow" aria-label="Agents">
+      <header className="page-head">
         <h1>Agents</h1>
-      </div>
-      <p className="muted" style={{ marginBottom: 24 }}>
-        Agents use Treehost the way you do: they ask for a worktree’s address instead of starting a second server, run its tests, and change
-        recipes. What they did shows here, and recipe changes can be undone.
-      </p>
+      </header>
 
-      <h2 className="section-title">What happened</h2>
+      <section className="connect">
+        <h2>Connect an agent</h2>
+        <p className="muted">It then asks Treehost for a branch’s address instead of starting a second server, looks at its own work in a picture, and runs the checks.</p>
+        <Segmented
+          label="Agent"
+          value={agent}
+          options={[
+            ["claude", "Claude Code"],
+            ["codex", "Codex"],
+            ["cursor", "Cursor"],
+            ["other", "Another"],
+          ]}
+          onChange={setAgent}
+        />
+        <p>{how[agent].say}</p>
+        <div className="code">
+          <pre tabIndex={0}>{how[agent].text}</pre>
+          <button className="btn small" onClick={() => copy(how[agent].text)}>
+            <Icon name="copy" size={14} /> Copy
+          </button>
+        </div>
+      </section>
+
+      <h2>What they did</h2>
       {activity.length === 0 ? (
-        <p className="faint">Nothing yet.</p>
+        <p className="muted">Nothing yet. What an agent starts, runs or changes shows here, and a change to a recipe can be undone.</p>
       ) : (
-        <div className="list">
+        <ol className="did">
           {activity.map((a, i) => (
-            <div className="list-item" key={`${a.at}-${i}`}>
-              <div className="grow">
-                <div>
-                  <strong>{a.who === "you" ? "You" : a.who}</strong> {a.what}
-                </div>
-                <div className="faint small">
-                  {[a.project, a.worktree && a.worktree !== "main" ? a.worktree : null].filter(Boolean).join(" / ")}
-                  {a.project ? " · " : ""}
-                  {ago(a.at)}
-                </div>
-              </div>
+            <li key={`${a.at}-${i}`}>
+              <span>
+                <strong>{a.who === "you" ? "You" : a.who}</strong> {a.what}
+                <Where a={a} />
+              </span>
+              <time>{ago(a.at, now)}</time>
               {a.change !== undefined && projectId(a.project) ? (
                 <button className="btn small" onClick={() => void attempt(() => api.undo(projectId(a.project)!, a.change).then(() => toast("Undone")))}>
                   <Icon name="undo" size={14} /> Undo
                 </button>
               ) : null}
-            </div>
+            </li>
           ))}
-        </div>
+        </ol>
       )}
+    </article>
+  );
+}
 
-      <h2 className="section-title">Connect an agent</h2>
-      <p className="muted" style={{ marginBottom: 12 }}>
-        Add Treehost as an MCP server in Claude Code, Codex, Cursor or any agent that speaks MCP:
-      </p>
-      <pre className="code">{config}</pre>
-      <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-        <button className="btn small" onClick={() => void navigator.clipboard.writeText(config).then(() => toast("Copied"))}>
-          <Icon name="copy" size={14} /> Copy
-        </button>
-      </div>
-      <p className="note">
-        Tools: list_projects, list_worktrees, preview, stop, run, logs, get_recipe, change_recipe (with a dry run) and undo. From a terminal, the same
-        works with <span className="mono">treehost preview</span>, <span className="mono">treehost run test</span> and{" "}
-        <span className="mono">treehost status</span>.
-      </p>
-    </div>
+function Where({ a }: { a: Activity }) {
+  const { snapshot } = useStore();
+  if (!a.project) return null;
+  const project = snapshot?.projects.find((p) => p.label === a.project || p.id === a.project);
+  const w = project?.worktrees.find((x) => x.label === a.worktree || x.key === a.worktree);
+  const to = a.worktree ? href({ page: "branch", project: a.project, worktree: a.worktree }) : href({ page: "project", project: a.project, tab: "recipe" });
+  const branch = w && !w.main ? title(w) : a.worktree && a.worktree !== "main" ? a.worktree : null;
+  return (
+    <>
+      {" "}
+      in <a href={to}>{branch ?? a.project}</a>
+      {branch ? <span className="muted"> of {a.project}</span> : null}
+    </>
   );
 }

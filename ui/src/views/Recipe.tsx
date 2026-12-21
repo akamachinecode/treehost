@@ -1,27 +1,18 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Action, Command, FolderView, ProblemView, ProjectView, Ready, Recipe, Step, StepId } from "../api/types";
 import { Icon } from "../components/Icon";
-import { attempt, Field, LazyInput, Menu, Segmented, toast } from "../components/ui";
+import { Flow } from "../components/Flow";
+import { attempt, Field, LazyInput, Segmented, toast } from "../components/ui";
+import { count } from "../lib/desk";
 import { ago } from "../lib/format";
-import {
-  columns,
-  commandText,
-  freeName,
-  label,
-  removeStep,
-  replaceAction,
-  replaceStep,
-  splitArgs,
-  suggestions,
-  wouldCycle,
-} from "../lib/recipe";
+import { commandText, freeName, label, removeStep, replaceAction, replaceStep, shortlist, splitArgs, suggestions, wouldCycle } from "../lib/recipe";
 
 type Selection = { kind: "step" | "action"; id: StepId } | null;
 
-/** The recipe page: how a project starts, set with clicks (ADR-0001). Every
- *  change saves at once and can be undone; the service refuses a recipe with
- *  problems and the page says why. */
+/** How a project starts, set with clicks on its drawing (ADR-0001, ADR-0004).
+ *  Every change saves at once and can be undone; the service refuses a recipe
+ *  with problems and the page says why. Trying it lights the same drawing. */
 export function RecipePage({ project }: { project: ProjectView }) {
   const [draft, setDraft] = useState<Recipe>(project.recipe);
   const [problems, setProblems] = useState<ProblemView[]>([]);
@@ -61,11 +52,9 @@ export function RecipePage({ project }: { project: ProjectView }) {
       });
   };
 
-  const cols = useMemo(() => columns(draft), [draft]);
   const step = sel?.kind === "step" ? draft.steps.find((s) => s.id === sel.id) : undefined;
   const action = sel?.kind === "action" ? (draft.actions ?? []).find((a) => a.id === sel.id) : undefined;
   const sugg = proposal ? suggestions(draft, proposal) : { steps: [], actions: [] };
-  const worktrees = project.worktrees.length;
 
   const addStep = (kind: "service" | "once", base?: Step) => {
     const id = freeName(draft, base?.id ?? (kind === "service" ? "web" : "setup"));
@@ -88,153 +77,107 @@ export function RecipePage({ project }: { project: ProjectView }) {
     save({ ...draft, actions: [...(draft.actions ?? []), a] }, { kind: "action", id });
   };
 
+  const main = project.worktrees.find((w) => w.main);
+  const running = main !== undefined && main.summary !== "off";
+
   return (
-    <>
+    <div className="recipe">
       <div className="recipe-bar">
-        <span>
-          How {project.label} starts. It applies to {worktrees === 1 ? "its worktree" : `all ${worktrees} worktrees`} and saves as you go.
-        </span>
+        <p>
+          Every branch of {project.label} starts like this. Changes save as you make them.
+        </p>
         <span className="grow" />
-        <button className="btn small" disabled={project.history.length === 0} onClick={() => void attempt(() => api.undo(project.id))}>
+        <button className="btn" disabled={project.history.length === 0} onClick={() => void attempt(() => api.undo(project.id))}>
           <Icon name="undo" size={14} /> Undo
         </button>
-        <Menu label="Add" button={<Icon name="plus" />}>
-          {(close) => (
-            <>
-              <button role="menuitem" onClick={() => (close(), addStep("service"))}>
-                A service that keeps running
-              </button>
-              <button role="menuitem" onClick={() => (close(), addStep("once"))}>
-                A step that runs first, once
-              </button>
-              <button role="menuitem" onClick={() => (close(), addAction())}>
-                An action: tests, a build…
-              </button>
-            </>
-          )}
-        </Menu>
+        {main && draft.steps.length > 0 ? (
+          running ? (
+            <button className="btn" onClick={() => void attempt(() => api.stop(project.id, main.key))}>
+              Stop
+            </button>
+          ) : (
+            <button className="btn primary" title="Starts the main checkout, here on the drawing" onClick={() => void attempt(() => api.start(project.id, main.key, undefined, true))}>
+              Try it
+            </button>
+          )
+        ) : null}
       </div>
 
       {dekit && JSON.stringify(dekit.recipe.steps) !== JSON.stringify(draft.steps) ? (
-        <div className="suggest" style={{ marginTop: 0, marginBottom: 16 }}>
+        <div className="found">
           <span>
-            Your <span className="mono">{dekit.file}</span> runs {dekit.recipe.steps.length} task{dekit.recipe.steps.length === 1 ? "" : "s"} in this project.
+            Your <code>{dekit.file}</code> already runs {count(dekit.recipe.steps.length, "task")} of this project.
           </span>
           <button className="btn small" onClick={() => save({ steps: dekit.recipe.steps, actions: draft.actions }, dekit.recipe.steps[0] ? { kind: "step", id: dekit.recipe.steps[0].id } : null)}>
-            Use them as the recipe
+            Use them here
           </button>
         </div>
       ) : null}
 
-      {problems.length > 0 ? (
-        <div className="problems" role="alert">
-          {problems.map((p) => (
-            <div className="banner error" key={p.code + p.message} style={{ marginBottom: 0 }}>
-              Not saved: {p.message}
-            </div>
-          ))}
-        </div>
-      ) : null}
-
-      {cols.length > 0 ? (
-        <div className="order" aria-label="Start order">
-          {cols.map((col, i) => (
-            <Fragment key={i}>
-              {i > 0 ? (
-                <span className="order-arrow">
-                  <Icon name="arrow" />
-                </span>
-              ) : null}
-              <div className="order-col">
-                {col.map((id) => {
-                  const s = draft.steps.find((x) => x.id === id)!;
-                  return (
-                    <button key={id} className="pill" aria-pressed={sel?.kind === "step" && sel.id === id} onClick={() => setSel({ kind: "step", id })}>
-                      <strong>{id}</strong>
-                      <small>{s.kind === "once" ? "runs first" : s.main ? "main address" : "keeps running"}</small>
-                    </button>
-                  );
-                })}
-              </div>
-            </Fragment>
-          ))}
-        </div>
-      ) : (
-        <div className="empty" style={{ margin: "24px 0" }}>
-          <p className="muted">No steps yet. Add the services this project runs, or pick from what Treehost found below.</p>
-        </div>
-      )}
+      {problems.map((p) => (
+        <p className="banner bad" role="alert" key={p.code + p.message}>
+          <Icon name="warn" /> Not saved: {p.message}
+        </p>
+      ))}
 
       <div className="recipe-grid">
         <div>
-          <div className="card-list">
-            {draft.steps.map((s) => (
-              <button key={s.id} className="card" aria-pressed={sel?.kind === "step" && sel.id === s.id} onClick={() => setSel({ kind: "step", id: s.id })}>
-                <strong>
-                  {s.id}
-                  {s.main ? <span className="faint"> · main address</span> : null}
-                </strong>
-                <span className="kind">{s.kind === "once" ? "runs first" : "service"}</span>
-                <span className="mono">
-                  {s.folder && s.folder !== "." ? `${s.folder} · ` : ""}
-                  {commandText(s.command, pm)}
-                </span>
-                <span className="line">
-                  {readyText(s.ready)}
-                  {s.needs?.length ? ` · waits for ${s.needs.join(", ")}` : ""}
-                </span>
+          {draft.steps.length > 0 ? (
+            <Flow recipe={draft} size="big" pm={pm} label="Start order" instances={running ? main?.instances : undefined} selected={sel?.kind === "step" ? sel.id : undefined} onSelect={(id) => setSel({ kind: "step", id })} onAdd={() => addStep("service")} />
+          ) : (
+            <div className="recipe-empty">
+              <h2>What should start?</h2>
+              <p className="muted">Add the app this project runs. If it needs others, such as an API or a database, add them too and say what waits for what.</p>
+              <button className="btn primary" onClick={() => addStep("service")}>
+                Add a step
               </button>
-            ))}
-          </div>
+            </div>
+          )}
+
           {sugg.steps.map((s) => (
-            <div className="suggest" key={`s-${s.id}-${s.folder}`}>
+            <div className="found" key={`s-${s.id}-${s.folder}`}>
               <span>
-                Found in the repository: <strong>{s.folder ?? "."}</strong> runs <span className="mono">{commandText(s.command, pm)}</span>
+                {s.folder && s.folder !== "." ? <code>{s.folder}</code> : "This repository"} also has <code>{commandText(s.command, pm)}</code>
               </span>
               <button className="btn small" onClick={() => addStep(s.kind, s)}>
-                Add as a step
+                Add it
               </button>
             </div>
           ))}
 
-          <h2 className="section-title">
-            On demand <span className="grow" />
-          </h2>
-          <div className="card-list">
+          <h2>Checks</h2>
+          <p className="muted">Tests, builds and other commands to run on a branch, by you or by an agent.</p>
+          <div className="chips">
             {(draft.actions ?? []).map((a) => (
-              <button key={a.id} className="card" aria-pressed={sel?.kind === "action" && sel.id === a.id} onClick={() => setSel({ kind: "action", id: a.id })}>
-                <strong>{a.id}</strong>
-                <span className="kind">{a.needs?.length ? `starts ${a.needs.join(", ")} first` : "no servers needed"}</span>
-                <span className="mono">
-                  {a.folder && a.folder !== "." ? `${a.folder} · ` : ""}
-                  {commandText(a.command, pm)}
-                </span>
+              <button key={a.id} type="button" className="chip" aria-pressed={sel?.kind === "action" && sel.id === a.id} title={commandText(a.command, pm)} onClick={() => setSel({ kind: "action", id: a.id })}>
+                {a.id}
               </button>
             ))}
-          </div>
-          {sugg.actions.map((a) => (
-            <div className="suggest" key={`a-${a.id}`}>
-              <span>
-                Found in the repository: <span className="mono">{commandText(a.command, pm)}</span>
-              </span>
-              <button className="btn small" onClick={() => addAction(a)}>
-                Add as an action
+            {sugg.actions.map((a) => (
+              <button key={`a-${a.id}`} type="button" className="chip add" title={`Found in the repository: ${commandText(a.command, pm)}`} onClick={() => addAction(a)}>
+                <Icon name="plus" size={13} /> {a.id}
               </button>
-            </div>
-          ))}
-          <p className="note">Each worktree shows these as buttons. Agents run them too and get the result back.</p>
+            ))}
+            <button type="button" className="chip add" onClick={() => addAction()}>
+              <Icon name="plus" size={13} /> Another
+            </button>
+          </div>
+
+          <Pages project={project} />
 
           {project.history.length > 0 ? (
-            <>
-              <h2 className="section-title">Changes</h2>
-              <div className="history">
-                {project.history.slice(0, 6).map((c) => (
-                  <div key={c.id}>
-                    <strong>{c.who === "you" ? "You" : c.who}</strong> {c.summary} <span className="faint">· {ago(c.at)}</span>
-                  </div>
+            <details className="history">
+              <summary>
+                Last change {ago(project.history[0].at)}, by {project.history[0].who === "you" ? "you" : project.history[0].who}
+              </summary>
+              <ul>
+                {project.history.slice(0, 10).map((c) => (
+                  <li key={c.id}>
+                    {c.who === "you" ? "You" : c.who}: {c.summary}, {ago(c.at)}
+                  </li>
                 ))}
-              </div>
-            </>
+              </ul>
+            </details>
           ) : null}
         </div>
 
@@ -247,7 +190,10 @@ export function RecipePage({ project }: { project: ProjectView }) {
             folders={folders}
             pm={pm}
             onChange={(next) => save(replaceStep(draft, step.id, next), { kind: "step", id: next.id })}
-            onRemove={() => save(removeStep(draft, step.id), draft.steps[0] && draft.steps[0].id !== step.id ? { kind: "step", id: draft.steps[0].id } : null)}
+            onRemove={() => {
+              const rest = draft.steps.filter((s) => s.id !== step.id);
+              save(removeStep(draft, step.id), rest[0] ? { kind: "step", id: rest[0].id } : null);
+            }}
           />
         ) : action ? (
           <ActionInspector
@@ -259,12 +205,43 @@ export function RecipePage({ project }: { project: ProjectView }) {
             onChange={(next) => save(replaceAction(draft, action.id, next), { kind: "action", id: next.id })}
             onRemove={() => save({ ...draft, actions: (draft.actions ?? []).filter((a) => a.id !== action.id) }, null)}
           />
-        ) : (
-          <div className="inspector">
-            <p className="muted">Pick a step to change how it runs.</p>
-          </div>
-        )}
+        ) : null}
       </div>
+    </div>
+  );
+}
+
+/** The pages Treehost takes pictures of, to see and compare more than the first. */
+function Pages({ project }: { project: ProjectView }) {
+  const [text, setText] = useState("");
+  const save = (pages: string[]) => attempt(() => api.setPages(project.id, pages));
+  return (
+    <>
+      <h2>Pictures</h2>
+      <p className="muted">Each branch shows how these pages look, on a desktop and on a phone, and where they differ from main.</p>
+      <form
+        className="chips"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!text.trim()) return;
+          void save([...project.pages, text]).then(() => setText(""));
+        }}
+      >
+        {project.pages.map((p) => (
+          <span key={p} className="chip fixed">
+            {p === "/" ? "First page" : <code>{p}</code>}
+            {project.pages.length > 1 ? (
+              <button type="button" aria-label={`Stop taking pictures of ${p}`} onClick={() => void save(project.pages.filter((x) => x !== p))}>
+                <Icon name="close" size={12} />
+              </button>
+            ) : null}
+          </span>
+        ))}
+        <input className="input mono" aria-label="Add a page" placeholder="/pricing" value={text} onChange={(e) => setText(e.target.value)} />
+        <button className="btn" type="submit" disabled={!text.trim()}>
+          Add page
+        </button>
+      </form>
     </>
   );
 }
@@ -272,7 +249,7 @@ export function RecipePage({ project }: { project: ProjectView }) {
 function readyText(r: Ready): string {
   switch (r.type) {
     case "address":
-      return r.path ? `Ready when ${r.path} answers` : "Ready when its address answers";
+      return r.path ? `Ready when ${r.path} answers` : "Ready when it answers";
     case "port":
       return "Ready when its port opens";
     case "output":
@@ -287,17 +264,21 @@ function CommandField({
   folder,
   folders,
   pm,
+  does,
   onChange,
 }: {
   command: Command;
   folder: string;
   folders: FolderView[];
   pm: string;
+  does: "service" | "once" | "action";
   onChange: (c: Command) => void;
 }) {
   const scripts = folders.find((f) => f.folder === folder)?.scripts ?? {};
   const names = Object.keys(scripts);
   const [other, setOther] = useState(command.type === "exec" || (command.type === "script" && names.length > 0 && !names.includes(command.name)));
+  const [all, setAll] = useState(false);
+  const shown = all ? names : shortlist(names, command.type === "script" ? command.name : undefined, does);
   const isScript = (n: string) => command.type === "script" && command.name === n && !other;
   return (
     <Field
@@ -305,21 +286,24 @@ function CommandField({
       help={
         other ? (
           <>
-            Any program, with no shell. <span className="mono">$PORT</span> becomes the port Treehost picked.
+            Any program, without a shell. <code>$PORT</code> becomes the port Treehost picked.
           </>
         ) : command.type === "script" && scripts[command.name] ? (
-          <span className="mono">
-            {pm} run {command.name} → {scripts[command.name]}
-          </span>
+          <code>{scripts[command.name]}</code>
         ) : undefined
       }
     >
       <div className="chips">
-        {names.map((n) => (
+        {shown.map((n) => (
           <button key={n} type="button" className="chip" aria-pressed={isScript(n)} title={scripts[n]} onClick={() => (setOther(false), onChange({ type: "script", name: n }))}>
             {n}
           </button>
         ))}
+        {shown.length < names.length ? (
+          <button type="button" className="chip add" onClick={() => setAll(true)}>
+            All {names.length} scripts
+          </button>
+        ) : null}
         <button type="button" className="chip" aria-pressed={other} onClick={() => setOther(true)}>
           Other…
         </button>
@@ -379,57 +363,72 @@ function StepInspector({
   const needs = step.needs ?? [];
   const fixed = step.port && step.port !== "auto" ? step.port.fixed : null;
   const host = step.main ? `${project.label}.localhost` : `${step.id}.${project.label}.localhost`;
+  const envName = step.id.toUpperCase().replace(/-/g, "_");
+  const variables = Object.keys(step.env ?? {}).length;
   const envText = Object.entries(step.env ?? {})
     .map(([k, v]) => (v === null ? k : `${k}=${v}`))
     .join("\n");
 
   return (
-    <aside className="inspector" aria-label={`Step ${step.id}`}>
-      <Field label="Name" htmlFor="step-name" help="Part of its address.">
+    <aside className="panel" aria-label={`Step ${step.id}`}>
+      <Field label="Name" htmlFor="step-name">
         <LazyInput id="step-name" className="input" value={step.id} onCommit={(v) => v.trim() && set({ id: label(v) })} />
       </Field>
+      <CommandField does={step.kind} command={step.command} folder={step.folder ?? "."} folders={folders} pm={pm} onChange={(command) => set({ command })} />
       <FolderField value={step.folder ?? "."} folders={folders} onChange={(folder) => set({ folder })} />
-      <CommandField command={step.command} folder={step.folder ?? "."} folders={folders} pm={pm} onChange={(command) => set({ command })} />
+      {others.length > 0 ? (
+        <Field label="Waits for">
+          <div className="chips">
+            {others.map((o) => {
+              const on = needs.includes(o.id);
+              const loop = !on && wouldCycle(recipe, step.id, o.id);
+              return (
+                <button key={o.id} type="button" className="chip" aria-pressed={on} disabled={loop} title={loop ? `${o.id} already waits for ${step.id}` : undefined} onClick={() => set({ needs: on ? needs.filter((n) => n !== o.id) : [...needs, o.id] })}>
+                  {o.id}
+                </button>
+              );
+            })}
+          </div>
+        </Field>
+      ) : null}
       <Field label="Runs">
         <Segmented
           label="Runs"
           value={step.kind}
           options={[
-            ["service", "Keeps running"],
-            ["once", "Once, before the rest"],
+            ["service", "All the time"],
+            ["once", "Once, first"],
           ]}
-          onChange={(kind) =>
-            set(kind === "once" ? { kind, ready: { type: "finished" }, main: false, port: undefined } : { kind, ready: { type: "address" }, when: undefined })
-          }
+          onChange={(kind) => set(kind === "once" ? { kind, ready: { type: "finished" }, main: false, port: undefined } : { kind, ready: { type: "address" }, when: undefined })}
         />
       </Field>
-      <Field label="Ready">
+
+      <details>
+        <summary>{readyText(step.ready)}</summary>
         <Segmented
           label="Ready"
           value={step.ready.type}
           options={
             step.kind === "once"
               ? [
-                  ["finished", "When it finishes"],
-                  ["output", "Output says…"],
+                  ["finished", "Finishes"],
+                  ["output", "Says…"],
                 ]
               : [
-                  ["address", "Address answers"],
-                  ["port", "Port opens"],
-                  ["output", "Output says…"],
+                  ["address", "Answers"],
+                  ["port", "Opens its port"],
+                  ["output", "Says…"],
                 ]
           }
           onChange={(t) => set({ ready: t === "output" ? { type: "output", contains: "ready" } : ({ type: t } as Ready) })}
         />
-        {step.ready.type === "address" ? (
-          <LazyInput className="input mono" aria-label="Path to ask" placeholder="/ (any answer counts)" value={step.ready.path ?? ""} onCommit={(v) => set({ ready: { type: "address", path: v.trim() || undefined } })} />
-        ) : null}
-        {step.ready.type === "output" ? (
-          <LazyInput className="input mono" aria-label="Text to wait for" value={step.ready.contains} onCommit={(v) => set({ ready: { type: "output", contains: v } })} />
-        ) : null}
-      </Field>
+        {step.ready.type === "address" ? <LazyInput className="input mono" aria-label="Path to ask" placeholder="/ (any answer counts)" value={step.ready.path ?? ""} onCommit={(v) => set({ ready: { type: "address", path: v.trim() || undefined } })} /> : null}
+        {step.ready.type === "output" ? <LazyInput className="input mono" aria-label="Text to wait for" value={step.ready.contains} onCommit={(v) => set({ ready: { type: "output", contains: v } })} /> : null}
+      </details>
+
       {step.kind === "once" ? (
-        <Field label="Runs again" help={step.when?.type === "files_changed" ? "Separate files with commas." : undefined}>
+        <details>
+          <summary>{step.when?.type === "files_changed" ? `Runs again when ${step.when.files.join(", ")} changes` : "Runs again on every start"}</summary>
           <Segmented
             label="Runs again"
             value={step.when?.type ?? "every_start"}
@@ -437,82 +436,53 @@ function StepInspector({
               ["every_start", "Every start"],
               ["files_changed", "When files change"],
             ]}
-            onChange={(t) => set({ when: t === "every_start" ? undefined : { type: "files_changed", files: [`${pm === "npm" ? "package-lock.json" : pm === "yarn" ? "yarn.lock" : pm === "bun" ? "bun.lock" : "pnpm-lock.yaml"}`] } })}
+            onChange={(t) => set({ when: t === "every_start" ? undefined : { type: "files_changed", files: [pm === "npm" ? "package-lock.json" : pm === "yarn" ? "yarn.lock" : pm === "bun" ? "bun.lock" : "pnpm-lock.yaml"] } })}
           />
           {step.when?.type === "files_changed" ? (
-            <LazyInput className="input mono" aria-label="Files" value={step.when.files.join(", ")} onCommit={(v) => set({ when: { type: "files_changed", files: v.split(",").map((x) => x.trim()).filter(Boolean) } })} />
+            <LazyInput className="input mono" aria-label="Files, separated by commas" value={step.when.files.join(", ")} onCommit={(v) => set({ when: { type: "files_changed", files: v.split(",").map((x) => x.trim()).filter(Boolean) } })} />
           ) : null}
-        </Field>
-      ) : null}
-      <Field label="Waits for">
-        <div className="chips">
-          {others.length === 0 ? <span className="faint small">Nothing else in the recipe yet</span> : null}
-          {others.map((o) => {
-            const on = needs.includes(o.id);
-            const loop = !on && wouldCycle(recipe, step.id, o.id);
-            return (
-              <button
-                key={o.id}
-                type="button"
-                className="chip"
-                aria-pressed={on}
-                disabled={loop}
-                title={loop ? `${o.id} already waits for ${step.id}` : undefined}
-                onClick={() => set({ needs: on ? needs.filter((n) => n !== o.id) : [...needs, o.id] })}
-              >
-                {o.id}
-              </button>
-            );
-          })}
-        </div>
-      </Field>
-      {step.kind === "service" ? (
-        <Field
-          label="Address"
-          help={
-            <>
-              In each worktree it gets its own, and other steps get it as <span className="mono">{step.id.toUpperCase().replace(/-/g, "_")}_URL</span> and{" "}
-              <span className="mono">{step.id.toUpperCase().replace(/-/g, "_")}_PORT</span>.
-            </>
-          }
-        >
-          <span className="mono">{host}</span>
+        </details>
+      ) : (
+        <details>
+          <summary>
+            Its address is <code>{host}</code>
+          </summary>
           <label className="check">
-            <input type="checkbox" checked={!!step.main} onChange={(e) => set({ main: e.target.checked })} /> The worktree’s main address
+            <input type="checkbox" checked={!!step.main} onChange={(e) => set({ main: e.target.checked })} /> A branch’s address opens this step
           </label>
           <label className="check">
             <input type="checkbox" checked={fixed !== null} onChange={(e) => set({ port: e.target.checked ? { fixed: 5432 } : undefined })} /> Always the same port
           </label>
-          {fixed !== null ? (
-            <LazyInput className="input mono" aria-label="Port" inputMode="numeric" value={String(fixed)} onCommit={(v) => Number(v) > 0 && Number(v) < 65536 && set({ port: { fixed: Number(v) } })} />
-          ) : null}
-        </Field>
-      ) : null}
+          {fixed !== null ? <LazyInput className="input mono" aria-label="Port" inputMode="numeric" value={String(fixed)} onCommit={(v) => Number(v) > 0 && Number(v) < 65536 && set({ port: { fixed: Number(v) } })} /> : null}
+          <p className="muted">
+            The other steps get it as <code>{envName}_URL</code> and <code>{envName}_PORT</code>.
+          </p>
+        </details>
+      )}
+
       <details>
-        <summary className="muted small">Environment</summary>
-        <div className="field" style={{ marginTop: 8 }}>
-          <textarea
-            className="input mono"
-            rows={4}
-            aria-label="Environment variables"
-            defaultValue={envText}
-            placeholder={"FEATURE_FLAG=on\nNODE_OPTIONS"}
-            onBlur={(e) => {
-              const env: Record<string, string | null> = {};
-              for (const line of e.target.value.split("\n")) {
-                const t = line.trim();
-                if (!t) continue;
-                const i = t.indexOf("=");
-                if (i === -1) env[t] = null;
-                else env[t.slice(0, i).trim()] = t.slice(i + 1);
-              }
-              set({ env: Object.keys(env).length ? env : undefined });
-            }}
-          />
-          <span className="help">One per line. A name alone removes that variable.</span>
-        </div>
+        <summary>{variables === 0 ? "No variables of its own" : count(variables, "variable")}</summary>
+        <textarea
+          className="input mono"
+          rows={4}
+          aria-label="Environment variables"
+          defaultValue={envText}
+          placeholder={"FEATURE_FLAG=on\nNODE_OPTIONS"}
+          onBlur={(e) => {
+            const env: Record<string, string | null> = {};
+            for (const line of e.target.value.split("\n")) {
+              const t = line.trim();
+              if (!t) continue;
+              const i = t.indexOf("=");
+              if (i === -1) env[t] = null;
+              else env[t.slice(0, i).trim()] = t.slice(i + 1);
+            }
+            set({ env: Object.keys(env).length ? env : undefined });
+          }}
+        />
+        <p className="muted">One per line. A name alone removes that variable.</p>
       </details>
-      <button className="btn ghost small danger" style={{ justifySelf: "start" }} onClick={onRemove}>
+      <button className="btn quiet danger" onClick={onRemove}>
         Remove {step.id}
       </button>
     </aside>
@@ -538,15 +508,15 @@ function ActionInspector({
   const needs = action.needs ?? [];
   const services = recipe.steps.filter((s) => s.kind === "service");
   return (
-    <aside className="inspector" aria-label={`Action ${action.id}`}>
+    <aside className="panel" aria-label={`Check ${action.id}`}>
       <Field label="Name" htmlFor="action-name">
         <LazyInput id="action-name" className="input" value={action.id} onCommit={(v) => v.trim() && set({ id: label(v) })} />
       </Field>
+      <CommandField does="action" command={action.command} folder={action.folder ?? "."} folders={folders} pm={pm} onChange={(command) => set({ command })} />
       <FolderField value={action.folder ?? "."} folders={folders} onChange={(folder) => set({ folder })} />
-      <CommandField command={action.command} folder={action.folder ?? "."} folders={folders} pm={pm} onChange={(command) => set({ command })} />
-      <Field label="Starts first" help="For end-to-end tests: the services start, and the test gets their addresses.">
+      <Field label="Starts first" help="For end-to-end tests: these start, and the test gets their addresses.">
         <div className="chips">
-          {services.length === 0 ? <span className="faint small">No services in the recipe</span> : null}
+          {services.length === 0 ? <span className="faint">No services in the recipe</span> : null}
           {services.map((s) => {
             const on = needs.includes(s.id);
             return (
@@ -557,7 +527,7 @@ function ActionInspector({
           })}
         </div>
       </Field>
-      <button className="btn ghost small danger" style={{ justifySelf: "start" }} onClick={onRemove}>
+      <button className="btn quiet danger" onClick={onRemove}>
         Remove {action.id}
       </button>
     </aside>

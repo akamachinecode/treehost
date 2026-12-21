@@ -275,11 +275,39 @@ pub fn read(worktree: &Path, branch: Option<&str>, main: bool) -> Option<Work> {
             )
             .is_some_and(|t| t.trim() == "[gone]")
         });
-        // A branch with nothing of its own yet is new, not finished, unless
-        // the main branch has moved past it.
-        w.merged = w.uncommitted == 0 && (gone || (w.ahead == 0 && w.behind > 0));
+        // A branch with nothing of its own yet is new, not finished.
+        w.merged = w.uncommitted == 0
+            && (gone || (w.ahead == 0 && branch.is_some_and(|b| worked_on(worktree, b, w.behind))));
     }
     Some(w)
+}
+
+/// Whether a branch ever had commits of its own, once the main branch holds
+/// everything it has. Git's own log of the branch says so; without one, a main
+/// branch that moved past it is the best sign.
+fn worked_on(dir: &Path, branch: &str, behind: u32) -> bool {
+    let log = git(
+        dir,
+        &[
+            "reflog",
+            "show",
+            "--format=%gs",
+            &format!("refs/heads/{branch}"),
+            "--",
+        ],
+    )
+    .unwrap_or_default();
+    if log.trim().is_empty() {
+        return behind > 0;
+    }
+    log.lines().any(|l| {
+        l.starts_with("commit")
+            || l.starts_with("rebase")
+            || l.starts_with("cherry-pick")
+            // Fetched with its work already in it.
+            || l.strip_prefix("branch: Created from ")
+                .is_some_and(|from| from.ends_with(&format!("/{branch}")))
+    })
 }
 
 fn count(dir: &Path, args: &[&str]) -> u32 {
@@ -495,6 +523,29 @@ mod tests {
         );
         let w = read(&wt, Some("feat/x"), false).unwrap();
         assert_eq!((w.ahead, w.behind), (0, 1));
+        assert!(w.merged);
+    }
+
+    #[test]
+    fn a_new_branch_is_not_finished_when_main_moves_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let (main, wt) = repo_with_worktree(dir.path());
+        std::fs::write(main.join("a.txt"), "one\n").unwrap();
+        run(&main, &["add", "."]);
+        run(&main, &["commit", "-q", "-m", "main moves on"]);
+        let w = read(&wt, Some("feat/x"), false).unwrap();
+        assert_eq!((w.ahead, w.behind), (0, 1));
+        assert!(!w.merged);
+
+        // Merged without a merge commit: level with main, and finished.
+        run(&wt, &["merge", "-q", "--ff-only", "main"]);
+        assert!(!read(&wt, Some("feat/x"), false).unwrap().merged);
+        std::fs::write(wt.join("b.txt"), "two\n").unwrap();
+        run(&wt, &["add", "."]);
+        run(&wt, &["commit", "-q", "-m", "work"]);
+        run(&main, &["merge", "-q", "--ff-only", "feat/x"]);
+        let w = read(&wt, Some("feat/x"), false).unwrap();
+        assert_eq!((w.ahead, w.behind), (0, 0));
         assert!(w.merged);
     }
 

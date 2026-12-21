@@ -50,6 +50,42 @@ pub fn cause(reason: &Failure, lines: &[String]) -> Option<String> {
     }
 }
 
+/// The part of a failed step's output worth showing: from its last error line
+/// on, without what the package manager repeats after it.
+pub fn telling(lines: &[String], n: usize) -> Vec<String> {
+    let text: Vec<String> = lines.iter().map(|l| plain(l)).collect();
+    let noise = |l: &str| {
+        let l = l.trim();
+        l.is_empty()
+            || [
+                "npm error",
+                "npm ERR!",
+                "npm verb",
+                "Node.js v",
+                "error Command failed",
+            ]
+            .iter()
+            .any(|p| l.starts_with(p))
+            || l.contains("ELIFECYCLE")
+            || l.contains("ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL")
+            || l.starts_with("info Visit https://yarnpkg.com")
+    };
+    let end = text.iter().rposition(|l| !noise(l)).map_or(0, |i| i + 1);
+    if end == 0 {
+        // Nothing but the package manager's words: they are the reason.
+        return lines[lines.len().saturating_sub(n)..].to_vec();
+    }
+    let error = text[..end]
+        .iter()
+        .rposition(|l| l.contains("Error:") || (l.contains("Error [") && l.contains("]:")));
+    let last = end.saturating_sub(n);
+    let mut from = error.map_or(last, |e| e.min(last));
+    while from < end && text[from].trim().is_empty() {
+        from += 1;
+    }
+    lines[from..(from + n).min(end)].to_vec()
+}
+
 /// Without colour codes.
 fn plain(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
@@ -241,6 +277,31 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    fn show(text: &str, n: usize) -> Vec<String> {
+        telling(&text.lines().map(str::to_owned).collect::<Vec<_>>(), n)
+    }
+
+    #[test]
+    fn shows_the_error_and_not_what_npm_says_about_it() {
+        let node = "node:internal/modules/package_json_reader:314\n  throw new X();\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find package 'search-index' imported from /p/a.js\n    at one (a.js:1)\n    at two (a.js:2)\n    at three (a.js:3)\n{\n  code: 'ERR_MODULE_NOT_FOUND'\n}\n\nNode.js v26.13.0\nnpm error code 1\nnpm error path /p\n";
+        let got = show(node, 4);
+        assert!(
+            got[0].starts_with("Error [ERR_MODULE_NOT_FOUND]"),
+            "{got:?}"
+        );
+        assert_eq!(got.len(), 4);
+        // A trace that ends with the error keeps the lines that lead to it.
+        let python = "Traceback:\n  File a.py, line 1\n  File b.py, line 2\nValueError: no";
+        assert_eq!(
+            show(python, 3).last().map(String::as_str),
+            Some("ValueError: no")
+        );
+        assert_eq!(show(python, 3).len(), 3);
+        // Only the package manager spoke.
+        assert_eq!(show("npm error Missing script: \"dev\"", 5).len(), 1);
+        assert!(show("", 5).is_empty());
     }
 
     #[test]

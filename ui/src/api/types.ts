@@ -64,6 +64,8 @@ export type InstanceView = State & {
   pid?: number;
   since: number;
   external?: boolean;
+  /** Why it failed, in a sentence, when its output tells. */
+  cause?: string;
   excerpt?: string[];
 };
 
@@ -82,6 +84,39 @@ export interface RunRecord {
 
 export type Summary = "off" | "starting" | "running" | "failed";
 
+/** What a branch holds (crates/service/src/work.rs). */
+export interface Work {
+  commit: string;
+  subject: string;
+  committed_at: number;
+  changed_at: number;
+  agent?: string;
+  ahead: number;
+  behind: number;
+  uncommitted: number;
+  files: number;
+  added: number;
+  removed: number;
+  merged: boolean;
+}
+
+export interface Picture {
+  page: string;
+  at: number;
+  commit: string;
+  phone: boolean;
+  seen_at?: number;
+  status?: number;
+  errors?: string[];
+}
+
+export interface Changes {
+  base: string;
+  commits: { id: string; subject: string; at: number; agent?: string }[];
+  files: { path: string; added?: number; removed?: number; uncommitted: boolean }[];
+  more: boolean;
+}
+
 export interface WorktreeView {
   key: string;
   label: string;
@@ -92,8 +127,13 @@ export interface WorktreeView {
   keep_running: boolean;
   url?: string;
   since?: number;
+  stops_at?: number;
   instances: Record<StepId, InstanceView>;
   runs: Record<StepId, RunRecord>;
+  work?: Work;
+  unseen: boolean;
+  pictures: Picture[];
+  taking_picture?: boolean;
 }
 
 export interface ProblemView {
@@ -118,6 +158,7 @@ export interface ProjectView {
   problems: ProblemView[];
   columns: StepId[][];
   history: ChangeView[];
+  pages: string[];
   worktrees: WorktreeView[];
 }
 
@@ -128,6 +169,7 @@ export interface Settings {
   api_port: number;
   proxy_port: number;
   proxy: boolean;
+  pictures: boolean;
 }
 
 export interface ProxyView {
@@ -143,6 +185,7 @@ export interface Snapshot {
   projects: ProjectView[];
   settings: Settings;
   proxy: ProxyView;
+  camera: { browser?: string };
 }
 
 export interface Activity {

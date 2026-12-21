@@ -40,8 +40,8 @@ fn main() {
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Treehost")
-                .inner_size(1200.0, 800.0)
-                .min_inner_size(560.0, 420.0)
+                .inner_size(1280.0, 840.0)
+                .min_inner_size(400.0, 420.0)
                 .on_new_window(|url, _| {
                     open_in_browser(url.as_str());
                     NewWindowResponse::Deny
@@ -174,8 +174,8 @@ fn refresh_menu(app: &AppHandle, running: &[Running]) -> tauri::Result<()> {
         tray.set_menu(Some(menu(app, running)?))?;
         let tip = match running.len() {
             0 => "Treehost".to_owned(),
-            1 => "Treehost · 1 running".to_owned(),
-            n => format!("Treehost · {n} running"),
+            1 => "Treehost, 1 running".to_owned(),
+            n => format!("Treehost, {n} running"),
         };
         tray.set_tooltip(Some(tip))?;
         #[cfg(target_os = "macos")]
@@ -208,21 +208,20 @@ fn follow(app: AppHandle) {
         .build()
         .into();
     let mut last: Option<Vec<Running>> = None;
-    let mut summaries: Option<BTreeMap<String, (String, String)>> = None;
+    let mut summaries: Option<BTreeMap<String, Seen>> = None;
     loop {
         let snapshot = state(&agent, port, &token);
         // Say once when a worktree stops working; nothing else is worth a notification.
         if let Some(s) = &snapshot {
             let now = summaries_of(s);
             if let Some(before) = &summaries {
-                for (key, (name, summary)) in &now {
-                    let was = before.get(key).map(|(_, s)| s.as_str());
-                    if summary == "failed" && was.is_some_and(|w| w != "failed") {
+                for (key, w) in &now {
+                    if w.failed && before.get(key).is_some_and(|b| !b.failed) {
                         let _ = app
                             .notification()
                             .builder()
-                            .title(format!("{name} did not start"))
-                            .body("Open Treehost to see why.")
+                            .title(format!("{} didn’t start", w.name))
+                            .body(w.why.as_deref().unwrap_or("Open Treehost to see why."))
                             .show();
                     }
                 }
@@ -253,8 +252,24 @@ fn state(agent: &ureq::Agent, port: u16, token: &str) -> Option<Value> {
     r.body_mut().read_json().ok()
 }
 
-/// Each worktree's name and summary, by key.
-fn summaries_of(state: &Value) -> BTreeMap<String, (String, String)> {
+/// What a notification needs of a worktree.
+struct Seen {
+    name: String,
+    failed: bool,
+    why: Option<String>,
+}
+
+/// The cause of a worktree's failure, as a sentence: "web: port 3000 is
+/// already in use".
+fn why(w: &Value) -> Option<String> {
+    w["instances"].as_object()?.iter().find_map(|(step, i)| {
+        let cause = i["cause"].as_str()?;
+        (i["state"] == "failed").then(|| format!("{step}: {cause}"))
+    })
+}
+
+/// Each worktree, by key.
+fn summaries_of(state: &Value) -> BTreeMap<String, Seen> {
     let mut out = BTreeMap::new();
     for p in state["projects"].as_array().into_iter().flatten() {
         let label = p["label"].as_str().unwrap_or("");
@@ -271,7 +286,11 @@ fn summaries_of(state: &Value) -> BTreeMap<String, (String, String)> {
             );
             out.insert(
                 key,
-                (name, w["summary"].as_str().unwrap_or("off").to_owned()),
+                Seen {
+                    name,
+                    failed: w["summary"] == "failed",
+                    why: why(w),
+                },
             );
         }
     }

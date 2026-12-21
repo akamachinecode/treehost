@@ -129,10 +129,24 @@ export function splitArgs(text: string): string[] {
 }
 
 /** Steps and actions the repository suggests that the recipe does not have yet. */
+/** The scripts worth offering first, and the one in use. */
+export function shortlist(names: string[], current: string | undefined, does: "service" | "once" | "action"): string[] {
+  const LIKELY = { service: /^(dev|start|serve|develop|watch|preview)/, once: /^(build|setup|prepare|generate|codegen|db|migrate|bootstrap)/, action: /^(test|e2e|lint|check|typecheck|type-check|build|format)/ };
+  if (names.length <= 8) return names;
+  const likely = names.filter((n) => LIKELY[does].test(n)).sort((a, b) => a.length - b.length);
+  const out = [...new Set([...(current && names.includes(current) ? [current] : []), ...likely])].slice(0, 6);
+  return names.filter((n) => out.includes(n));
+}
+
 export function suggestions(recipe: Recipe, proposal: Recipe): { steps: Step[]; actions: Action[] } {
   const sameStep = (a: Step, b: Step) =>
     (a.folder ?? ".") === (b.folder ?? ".") && JSON.stringify(a.command) === JSON.stringify(b.command);
-  const steps = proposal.steps.filter((p) => !recipe.steps.some((s) => sameStep(s, p)));
+  // "api" started from the root is the app in apps/api: not another one.
+  const named = (p: Step) => {
+    const name = (p.folder ?? ".").split("/").pop();
+    return recipe.steps.some((s) => s.id === name);
+  };
+  const steps = proposal.steps.filter((p) => !named(p) && !recipe.steps.some((s) => sameStep(s, p)));
   const actions = (proposal.actions ?? []).filter(
     (p) => !(recipe.actions ?? []).some((a) => JSON.stringify(a.command) === JSON.stringify(p.command) && (a.folder ?? ".") === (p.folder ?? ".")),
   );
