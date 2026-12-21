@@ -898,7 +898,11 @@ impl Sup {
         if !self.proxy.running || self.settings.idle_minutes == 0 {
             return;
         }
-        let limit = u64::from(self.settings.idle_minutes) * 60;
+        // PORTPLANE_IDLE_SECONDS shortens the wait, for tests.
+        let limit = std::env::var("PORTPLANE_IDLE_SECONDS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(u64::from(self.settings.idle_minutes) * 60);
         let t = now();
         let mut idle: Vec<(String, String)> = Vec::new();
         for p in self.projects.values() {

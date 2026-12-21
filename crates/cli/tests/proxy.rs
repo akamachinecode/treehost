@@ -62,6 +62,7 @@ impl Service {
             .args(["service", "--port", &port.to_string()])
             .env("PORTPLANE_HOME", home)
             .env("PORTPLANE_LOGIN_SHELL", "0")
+            .env("PORTPLANE_IDLE_SECONDS", "6")
             .stderr(std::fs::File::create(home.join("service.log")).unwrap())
             .spawn()
             .unwrap();
@@ -303,6 +304,43 @@ fn addresses_that_always_work() {
         &ca,
         &format!("https://portplane.localhost:{p}/api/info"),
         &["-H", &format!("X-Portplane-Token: {}", svc.token)],
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+
+    // Idle worktrees stop on their own; a kept one does not. Keep redesign, then go quiet.
+    agent()
+        .put(&format!(
+            "http://127.0.0.1:{}/api/projects/{project}/worktrees/redesign/keep",
+            svc.port
+        ))
+        .header("X-Portplane-Token", &svc.token)
+        .send_json(json!({ "keep": true }))
+        .unwrap();
+    let quiet = Instant::now();
+    let s = svc.wait("main to stop when idle", |s| {
+        s["projects"][0]["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["main"] == true && w["summary"] == "off")
+    });
+    assert!(
+        quiet.elapsed() >= Duration::from_secs(3),
+        "stopped too early"
+    );
+    let redesign = s["projects"][0]["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["label"] == "redesign")
+        .unwrap()
+        .clone();
+    assert_eq!(redesign["summary"], "running", "a kept worktree stopped");
+    // Opening the address again starts it again.
+    let r = curl(
+        &ca,
+        &format!("https://shop.localhost:{p}/"),
+        &["-H", "Accept: */*"],
     );
     assert_eq!(r.status, 200, "{}", r.body);
 
