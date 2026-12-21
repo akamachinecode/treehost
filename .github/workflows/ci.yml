@@ -1,19 +1,18 @@
-name: Next (Rust and Tauri)
+name: CI
 
-# The new app (ADR-0033, ADR-0034): the service and CLI on three systems,
+# The service and CLI on three systems,
 # the UI with its unit and browser tests, and the desktop app.
 
 on:
   pull_request:
-    paths: ["crates/**", "app/**", "ui/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/next.yml"]
   push:
-    branches: [next]
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: next-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -59,7 +58,7 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         env:
-          PORTPLANE_LOGIN_SHELL: "0"
+          TREEHOST_LOGIN_SHELL: "0"
         run: cargo test
 
   ui-e2e:
@@ -76,7 +75,7 @@ jobs:
         with:
           install_args: node pnpm
       - run: rustup show active-toolchain || rustup toolchain install
-      - run: cargo build -p portplane
+      - run: cargo build -p treehost
       - run: pnpm -C ui install --frozen-lockfile
       - run: pnpm -C ui exec playwright install --with-deps chromium-headless-shell
       - run: pnpm -C ui e2e
@@ -101,5 +100,5 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
       - run: rustup show active-toolchain || rustup toolchain install
-      - run: cargo clippy -p portplane-app -- -D warnings
-      - run: cargo build -p portplane-app
+      - run: cargo clippy -p treehost-app -- -D warnings
+      - run: cargo build -p treehost-app

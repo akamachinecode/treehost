@@ -1,0 +1,23 @@
+# rust
+/target/
+
+# ui
+node_modules/
+/ui/dist/*
+!/ui/dist/.keep
+/ui/test-results/
+/ui/playwright-report/
+
+# tauri
+/app/gen/
+/app/binaries/
+
+# editors / os
+.DS_Store
+.idea/
+.vscode/
+
+# env
+.env
+.env.*
+!.env.example

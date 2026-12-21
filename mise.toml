@@ -1,0 +1,41 @@
+# Rust comes from rust-toolchain.toml through rustup.
+[tools]
+node = "24"
+pnpm = "12"
+
+[tasks."ui:build"]
+description = "Build the UI into ui/dist, which the service embeds"
+run = ["pnpm -C ui install --frozen-lockfile", "pnpm -C ui build"]
+
+[tasks.build]
+description = "Build the treehost binary with the embedded UI"
+depends = ["ui:build"]
+run = "cargo build --release -p treehost"
+
+[tasks.test]
+description = "Test the Rust crates and the UI"
+depends = ["ui:build"]
+run = ["cargo test", "pnpm -C ui typecheck", "pnpm -C ui test"]
+
+[tasks.lint]
+description = "Format check and clippy for the Rust crates"
+run = ["cargo fmt --all --check", "cargo clippy --all-targets -- -D warnings"]
+
+[tasks.e2e]
+description = "Drive the UI against the real service with Playwright"
+depends = ["ui:build"]
+run = ["cargo build -p treehost", "pnpm -C ui e2e"]
+
+[tasks."app:build"]
+description = "Build the desktop app (needs the system web view's development files)"
+depends = ["ui:build"]
+run = "cargo build -p treehost-app"
+
+[tasks."app:bundle"]
+description = "Package the desktop app with the treehost binary beside it (needs tauri-cli)"
+depends = ["ui:build"]
+run = [
+  "cargo build --release -p treehost",
+  "mkdir -p app/binaries && cp target/release/treehost$(case $(uname) in MINGW*|MSYS*) echo .exe;; esac) app/binaries/treehost-$(rustc -vV | sed -n 's/host: //p')",
+  "cd app && cargo tauri build --config '{\"bundle\":{\"externalBin\":[\"binaries/treehost\"]}}'",
+]

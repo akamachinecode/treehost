@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problems
+    url: https://github.com/akamachinecode/treehost/security/advisories/new
+    about: Report them privately, never in an issue
