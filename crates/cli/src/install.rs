@@ -165,7 +165,6 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
-    use super::*;
     use std::process::Command;
 
     const TASK: &str = "Treehost";
