@@ -1,6 +1,6 @@
 import type { ProjectView } from "../api/types";
 import { href } from "../App";
-import { initials } from "../lib/format";
+import { ProjectIcon } from "../components/ProjectIcon";
 import { RecipePage } from "./Recipe";
 import { Worktrees } from "./Worktrees";
 
@@ -8,7 +8,7 @@ export function ProjectPage({ project, tab }: { project: ProjectView; tab: "work
   return (
     <div className="page">
       <div className="page-head">
-        <span className="icon-tile big">{initials(project.label)}</span>
+        <ProjectIcon id={project.id} label={project.label} big />
         <h1>{project.label}</h1>
         <span className="grow" />
       </div>

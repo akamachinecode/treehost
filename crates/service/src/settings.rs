@@ -41,9 +41,29 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Loads the settings, or the defaults.
+    /// Loads the settings. The first time, the folders come from the first
+    /// Portplane app's settings, if it was used on this computer.
     pub fn load(home: &Home) -> Self {
-        read_json(&home.settings()).unwrap_or_default()
+        if let Some(s) = read_json(&home.settings()) {
+            return s;
+        }
+        let mut s = Settings::default();
+        if let Some(old) = dirs::config_dir().map(|d| d.join("portplane").join("settings.json"))
+            && let Some(v) = read_json::<serde_json::Value>(&old)
+        {
+            s.folders = v["folders"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|f| f.as_str().map(PathBuf::from))
+                .filter(|p| p.is_dir())
+                .collect();
+            if !s.folders.is_empty() {
+                tracing::info!(from = %old.display(), "folders taken from the first app's settings");
+                let _ = s.save(home);
+            }
+        }
+        s
     }
 
     /// Saves the settings.

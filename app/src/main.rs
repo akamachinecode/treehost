@@ -11,6 +11,7 @@
 use portplane_service::api::ServiceFile;
 use portplane_service::home::Home;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
@@ -21,6 +22,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_notification::NotificationExt;
 
 const TRAY: &str = "main";
 
@@ -34,6 +36,7 @@ fn main() {
             None,
         ))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Portplane")
@@ -205,8 +208,28 @@ fn follow(app: AppHandle) {
         .build()
         .into();
     let mut last: Option<Vec<Running>> = None;
+    let mut summaries: Option<BTreeMap<String, (String, String)>> = None;
     loop {
-        let running = state(&agent, port, &token).map(|s| running_of(&s));
+        let snapshot = state(&agent, port, &token);
+        // Say once when a worktree stops working; nothing else is worth a notification.
+        if let Some(s) = &snapshot {
+            let now = summaries_of(s);
+            if let Some(before) = &summaries {
+                for (key, (name, summary)) in &now {
+                    let was = before.get(key).map(|(_, s)| s.as_str());
+                    if summary == "failed" && was.is_some_and(|w| w != "failed") {
+                        let _ = app
+                            .notification()
+                            .builder()
+                            .title(format!("{name} did not start"))
+                            .body("Open Portplane to see why.")
+                            .show();
+                    }
+                }
+            }
+            summaries = Some(now);
+        }
+        let running = snapshot.as_ref().map(running_of);
         if let Some(r) = running
             && last.as_ref() != Some(&r)
         {
@@ -228,6 +251,31 @@ fn state(agent: &ureq::Agent, port: u16, token: &str) -> Option<Value> {
         .call()
         .ok()?;
     r.body_mut().read_json().ok()
+}
+
+/// Each worktree's name and summary, by key.
+fn summaries_of(state: &Value) -> BTreeMap<String, (String, String)> {
+    let mut out = BTreeMap::new();
+    for p in state["projects"].as_array().into_iter().flatten() {
+        let label = p["label"].as_str().unwrap_or("");
+        for w in p["worktrees"].as_array().into_iter().flatten() {
+            let name = if w["main"] == true {
+                label.to_owned()
+            } else {
+                format!("{label} / {}", w["label"].as_str().unwrap_or(""))
+            };
+            let key = format!(
+                "{}/{}",
+                p["id"].as_str().unwrap_or(""),
+                w["key"].as_str().unwrap_or("")
+            );
+            out.insert(
+                key,
+                (name, w["summary"].as_str().unwrap_or("off").to_owned()),
+            );
+        }
+    }
+    out
 }
 
 fn running_of(state: &Value) -> Vec<Running> {

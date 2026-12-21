@@ -1,0 +1,105 @@
+name: Next (Rust and Tauri)
+
+# The new app (ADR-0033, ADR-0034): the service and CLI on three systems,
+# the UI with its unit and browser tests, and the desktop app.
+
+on:
+  pull_request:
+    paths: ["crates/**", "app/**", "ui/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/next.yml"]
+  push:
+    branches: [next]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: next-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ui:
+    name: UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: node pnpm
+      - run: pnpm -C ui install --frozen-lockfile
+      - run: pnpm -C ui typecheck
+      - run: pnpm -C ui test
+      - run: pnpm -C ui build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ui-dist
+          path: ui/dist
+          include-hidden-files: true
+          retention-days: 3
+
+  rust:
+    name: Service and CLI (${{ matrix.os }})
+    needs: ui
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ui-dist
+          path: ui/dist
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        env:
+          PORTPLANE_LOGIN_SHELL: "0"
+        run: cargo test
+
+  ui-e2e:
+    name: UI against the service
+    needs: ui
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ui-dist
+          path: ui/dist
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: node pnpm
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo build -p portplane
+      - run: pnpm -C ui install --frozen-lockfile
+      - run: pnpm -C ui exec playwright install --with-deps chromium-headless-shell
+      - run: pnpm -C ui e2e
+
+  app:
+    name: Desktop app (${{ matrix.os }})
+    needs: ui
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ui-dist
+          path: ui/dist
+      - name: Web view and tray libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo clippy -p portplane-app -- -D warnings
+      - run: cargo build -p portplane-app

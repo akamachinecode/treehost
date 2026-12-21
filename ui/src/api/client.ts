@@ -75,6 +75,7 @@ export const api = {
     const k = q.step ? `step=${encodeURIComponent(q.step)}` : `action=${encodeURIComponent(q.action ?? "")}`;
     return call<{ lines: string[] }>("GET", `${wt(p, w)}/logs?${k}&lines=${lines}`);
   },
+  iconUrl: (p: string) => `/api/projects/${encodeURIComponent(p)}/icon?token=${encodeURIComponent(token())}`,
   logStreamUrl: (p: string, w: string, q: { step?: string; action?: string }) => {
     const k = q.step ? `step=${encodeURIComponent(q.step)}` : `action=${encodeURIComponent(q.action ?? "")}`;
     return `${wt(p, w)}/logs/stream?${k}&token=${encodeURIComponent(token())}`;

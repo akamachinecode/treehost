@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The file name the authority gets in system stores.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 const STORE_NAME: &str = "portplane-next";
 
 /// Whether the system trusts the authority, as far as Portplane can tell.

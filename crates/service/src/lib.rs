@@ -7,6 +7,7 @@ pub mod ca;
 pub mod dekit;
 pub mod git;
 pub mod home;
+pub mod icon;
 pub mod logs;
 pub mod procs;
 pub mod proxy;

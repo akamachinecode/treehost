@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useStore } from "./api/store";
 import { Dot, Toasts } from "./components/ui";
 import { Icon } from "./components/Icon";
-import { initials } from "./lib/format";
+import { ProjectIcon } from "./components/ProjectIcon";
 import { AgentsPage } from "./views/Agents";
 import { ProjectPage } from "./views/ProjectPage";
 import { SettingsPage } from "./views/Settings";
@@ -81,7 +81,7 @@ export function App() {
     const n = running(p.id);
     return (
       <a key={p.id} className="nav" href={href({ page: "project", project: p.label, tab: "worktrees" })} aria-current={current?.id === p.id ? "page" : undefined}>
-        <span className="icon-tile">{initials(p.label)}</span>
+        <ProjectIcon id={p.id} label={p.label} />
         <span>{p.label}</span>
         {failed(p.id) ? (
           <span className="count">

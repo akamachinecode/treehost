@@ -20,6 +20,7 @@ portplane-service = { path = "../crates/service" }
 serde_json.workspace = true
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-autostart = "2"
+tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
 ureq = { version = "3.6.0", features = ["json"] }

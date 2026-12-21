@@ -90,6 +90,7 @@ fn router(app: App) -> Router {
         .route("/projects/{p}/recipe/undo", post(undo))
         .route("/projects/{p}/proposal", get(proposal))
         .route("/projects/{p}/dekit", get(dekit_import))
+        .route("/projects/{p}/icon", get(project_icon))
         .route("/projects/{p}/folders", get(folders))
         .route("/projects/{p}/worktrees/{w}/start", post(start))
         .route("/projects/{p}/worktrees/{w}/stop", post(stop))
@@ -401,6 +402,42 @@ async fn proposal(AxState(app): AxState<App>, UrlPath(p): UrlPath<String>) -> Re
             Json(r).into_response()
         }
         Err(r) => r,
+    }
+}
+
+/// The project's own icon, for its tile. An SVG cannot run scripts here.
+async fn project_icon(AxState(app): AxState<App>, UrlPath(p): UrlPath<String>) -> Response {
+    let project = match find_project(&app, &p).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let main = project.recipe.main_step().map(|s| s.folder.clone());
+    let folders: Vec<String> = main
+        .into_iter()
+        .chain(project.recipe.steps.iter().map(|s| s.folder.clone()))
+        .collect();
+    let root = project.path.clone();
+    let found = tokio::task::spawn_blocking(move || {
+        let (path, mime) = crate::icon::find(&root, &folders)?;
+        Some((std::fs::read(path).ok()?, mime))
+    })
+    .await
+    .ok()
+    .flatten();
+    match found {
+        Some((bytes, mime)) => (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "private, max-age=600"),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "default-src 'none'; style-src 'unsafe-inline'",
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 

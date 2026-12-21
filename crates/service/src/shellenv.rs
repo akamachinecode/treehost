@@ -5,8 +5,8 @@
 //! step the same tools the user has in a terminal, whoever started Portplane.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
+#[cfg_attr(not(unix), allow(dead_code))]
 const MARK: &str = "__PORTPLANE_ENV__";
 
 /// The login shell's environment, or this process's own when the shell cannot
@@ -26,7 +26,7 @@ pub async fn login_environment() -> BTreeMap<String, String> {
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true)
             .output();
-        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(8), run).await
+        if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(8), run).await
             && let Some(env) = parse(&out.stdout)
         {
             return env;
@@ -36,6 +36,7 @@ pub async fn login_environment() -> BTreeMap<String, String> {
     own
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn parse(out: &[u8]) -> Option<BTreeMap<String, String>> {
     let text = String::from_utf8_lossy(out);
     let (_, body) = text.split_once(MARK)?;
