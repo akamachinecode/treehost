@@ -1,0 +1,32 @@
+[package]
+name = "portplane"
+description = "Portplane: every worktree gets an address that always works."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "portplane"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive", "env"] }
+dirs = "7.0.0"
+portplane-core = { path = "../core" }
+portplane-service = { path = "../service" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1.55.0", features = ["full"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+ureq = { version = "3.6.0", features = ["json"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
+ureq = { version = "3.6.0", features = ["json"] }

@@ -247,6 +247,17 @@ pub fn argv(
     }
 }
 
+/// Another service of the same worktree, as a step sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sibling {
+    /// Its name.
+    pub id: StepId,
+    /// Its address, for browsers and for anything that resolves `.localhost`.
+    pub url: String,
+    /// Its port on 127.0.0.1, for calls from one server to another.
+    pub port: Option<u16>,
+}
+
 /// What Portplane knows when it launches a step in a worktree.
 #[derive(Debug)]
 pub struct Context<'a> {
@@ -257,8 +268,8 @@ pub struct Context<'a> {
     pub port: Option<u16>,
     /// This step's own address, when it has one.
     pub url: Option<&'a str>,
-    /// The addresses of the worktree's other services.
-    pub siblings: &'a [(StepId, String)],
+    /// The worktree's other services.
+    pub siblings: &'a [Sibling],
     /// The worktree's label (`main` for the main checkout).
     pub worktree: &'a str,
     /// Portplane's CA certificate, so Node trusts the local HTTPS addresses.
@@ -269,8 +280,8 @@ pub struct Context<'a> {
 ///
 /// 1. the base environment, without agent variables;
 /// 2. `PORT` and `HOST=127.0.0.1` when the step has a port;
-/// 3. `PORTPLANE_URL` with its own address and `<STEP>_URL` with each other
-///    service's;
+/// 3. `PORTPLANE_URL` with its own address, and for each other service its
+///    address as `<STEP>_URL` and its port as `<STEP>_PORT`;
 /// 4. `NODE_EXTRA_CA_CERTS` and `PORTPLANE_WORKTREE`;
 /// 5. the step's own variables last: a value replaces, a `null` removes.
 pub fn environment(step: &Step, ctx: &Context<'_>) -> BTreeMap<String, String> {
@@ -287,9 +298,13 @@ pub fn environment(step: &Step, ctx: &Context<'_>) -> BTreeMap<String, String> {
     if let Some(url) = ctx.url {
         env.insert("PORTPLANE_URL".into(), url.to_owned());
     }
-    for (id, url) in ctx.siblings {
-        if *id != step.id {
-            env.insert(id.url_variable(), url.clone());
+    for s in ctx.siblings {
+        if s.id != step.id {
+            env.insert(s.id.url_variable(), s.url.clone());
+            if let Some(port) = s.port {
+                let var = s.id.url_variable();
+                env.insert(format!("{}_PORT", &var[..var.len() - 4]), port.to_string());
+            }
         }
     }
     if let Some(ca) = ctx.ca_file {
@@ -476,14 +491,16 @@ mod tests {
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
         let siblings = vec![
-            (
-                StepId::new("api"),
-                "https://api.redesign.shop.localhost".to_owned(),
-            ),
-            (
-                StepId::new("web"),
-                "https://redesign.shop.localhost".to_owned(),
-            ),
+            Sibling {
+                id: StepId::new("api"),
+                url: "https://api.redesign.shop.localhost".to_owned(),
+                port: Some(4100),
+            },
+            Sibling {
+                id: StepId::new("web"),
+                url: "https://redesign.shop.localhost".to_owned(),
+                port: Some(4312),
+            },
         ];
         let env = environment(
             &step(),
@@ -497,6 +514,7 @@ mod tests {
             },
         );
         let expect: BTreeMap<String, String> = [
+            ("API_PORT", "4100"),
             ("API_URL", "https://api.redesign.shop.localhost"),
             ("FEATURE", "on"),
             ("HOST", "127.0.0.1"),

@@ -1,0 +1,2270 @@
+//! The supervisor: one task that owns every project, worktree, instance and
+//! run. Everything else talks to it through [`Handle`], so changes happen one
+//! at a time, in order, and each one is announced at once on the event stream.
+
+use crate::git::{self, id_for};
+use crate::home::{Home, read_json, write_json};
+use crate::logs;
+use crate::procs;
+use crate::ready;
+use crate::scan;
+use crate::settings::Settings;
+use crate::store::{Activity, ProjectFile, RunRecord, RunStatus, log_activity, now};
+use crate::view::{
+    ChangeView, InstanceView, ProblemView, ProjectView, ProxyView, Snapshot, Update, WorktreeView,
+};
+use portplane_core::address::{host, label, unique_labels};
+use portplane_core::launch::{self, PackageManager, Sibling};
+use portplane_core::order;
+use portplane_core::state::{self, Event, summarize};
+use portplane_core::{Command, Kind, Port, Ready, Recipe, State, Step, StepId, When, check};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+/// An instance or a run: project id, worktree key, step or action.
+pub type Key = (String, String, StepId);
+
+/// How long a stopping process gets before it is killed.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+/// How deep folders are searched for repositories.
+const SEARCH_DEPTH: usize = 4;
+
+/// A way to talk to the supervisor. Cheap to clone.
+#[derive(Clone)]
+pub struct Handle {
+    tx: mpsc::Sender<Cmd>,
+    updates: broadcast::Sender<Update>,
+}
+
+/// Why a request was refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Refusal {
+    /// A short code: not_found, invalid, busy.
+    pub code: &'static str,
+    /// A sentence for people.
+    pub message: String,
+}
+
+impl Refusal {
+    fn not_found(what: impl Into<String>) -> Self {
+        Self {
+            code: "not_found",
+            message: what.into(),
+        }
+    }
+    fn invalid(what: impl Into<String>) -> Self {
+        Self {
+            code: "invalid",
+            message: what.into(),
+        }
+    }
+}
+
+/// The answer to a recipe change.
+#[derive(Clone, Debug, Serialize)]
+pub struct RecipeOutcome {
+    /// Whether it was saved (false for a dry run or when it has problems).
+    pub saved: bool,
+    /// The change's id, for undo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<u64>,
+    /// Its problems.
+    pub problems: Vec<ProblemView>,
+    /// The start order it gives.
+    pub columns: Vec<Vec<StepId>>,
+    /// What changed, in a few words.
+    pub summary: String,
+}
+
+type Reply<T> = oneshot::Sender<Result<T, Refusal>>;
+
+enum Cmd {
+    Snapshot(oneshot::Sender<Snapshot>),
+    Start {
+        project: String,
+        worktree: String,
+        targets: Option<Vec<StepId>>,
+        who: String,
+        reply: Reply<()>,
+    },
+    Stop {
+        project: String,
+        worktree: String,
+        targets: Option<Vec<StepId>>,
+        who: String,
+        reply: Reply<()>,
+    },
+    Signal {
+        keys: Vec<Key>,
+        kill: bool,
+    },
+    AnyActive {
+        keys: Vec<Key>,
+        reply: oneshot::Sender<bool>,
+    },
+    Run {
+        project: String,
+        worktree: String,
+        action: StepId,
+        who: String,
+        reply: Reply<()>,
+    },
+    SetRecipe {
+        project: String,
+        recipe: Recipe,
+        who: String,
+        dry_run: bool,
+        reply: Reply<RecipeOutcome>,
+    },
+    Undo {
+        project: String,
+        change: Option<u64>,
+        who: String,
+        reply: Reply<()>,
+    },
+    KeepRunning {
+        project: String,
+        worktree: String,
+        keep: bool,
+        reply: Reply<()>,
+    },
+    SetSettings {
+        settings: Settings,
+        reply: Reply<()>,
+    },
+    Touch {
+        host: String,
+    },
+    Resolve {
+        host: String,
+        reply: oneshot::Sender<Option<Route>>,
+    },
+    Proxy(ProxyView),
+    Repos(Vec<PathBuf>),
+    Rescan,
+    Exited {
+        key: Key,
+        generation: u64,
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
+    ReadyPassed {
+        key: Key,
+        generation: u64,
+    },
+    TimedOut {
+        key: Key,
+        generation: u64,
+        seconds: u64,
+    },
+    RunExited {
+        key: Key,
+        generation: u64,
+        code: Option<i32>,
+    },
+    Tick,
+}
+
+/// Where the proxy should send a request for a host name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Route {
+    /// The project's id.
+    pub project: String,
+    /// The worktree's key.
+    pub worktree: String,
+    /// The worktree's label.
+    pub worktree_label: String,
+    /// The step.
+    pub step: StepId,
+    /// Its port, when it is ready.
+    pub port: Option<u16>,
+    /// Its state.
+    pub state: State,
+}
+
+impl Handle {
+    /// Starts the supervisor: loads projects, adopts what still runs, and
+    /// begins watching folders.
+    pub async fn start(home: Home, settings: Settings) -> Handle {
+        let base_env = crate::shellenv::login_environment().await;
+        let (tx, rx) = mpsc::channel(1024);
+        let (updates, _) = broadcast::channel(1024);
+        let sup = Sup {
+            home,
+            settings,
+            base_env,
+            projects: BTreeMap::new(),
+            instances: BTreeMap::new(),
+            runs: BTreeMap::new(),
+            generation: 0,
+            proxy: ProxyView::default(),
+            tx: tx.clone(),
+            updates: updates.clone(),
+            adopted: false,
+            last_scan: None,
+            dirty_instances: false,
+            pending_fingerprints: BTreeMap::new(),
+        };
+        tokio::spawn(sup.run(rx));
+        let handle = Handle { tx, updates };
+        let t = handle.tx.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_secs(2));
+            loop {
+                every.tick().await;
+                if t.send(Cmd::Tick).await.is_err() {
+                    break;
+                }
+            }
+        });
+        handle
+    }
+
+    /// Subscribes to updates.
+    pub fn subscribe(&self) -> broadcast::Receiver<Update> {
+        self.updates.subscribe()
+    }
+
+    /// Everything, now.
+    pub async fn snapshot(&self) -> Snapshot {
+        let (reply, rx) = oneshot::channel();
+        let _ = self.tx.send(Cmd::Snapshot(reply)).await;
+        rx.await.expect("the supervisor answers")
+    }
+
+    async fn ask<T>(&self, make: impl FnOnce(Reply<T>) -> Cmd) -> Result<T, Refusal> {
+        let (reply, rx) = oneshot::channel();
+        let _ = self.tx.send(make(reply)).await;
+        rx.await.unwrap_or_else(|_| {
+            Err(Refusal {
+                code: "busy",
+                message: "The service is stopping".into(),
+            })
+        })
+    }
+
+    /// Starts steps of a worktree and what they need. No targets: the main step.
+    pub async fn start_steps(
+        &self,
+        project: &str,
+        worktree: &str,
+        targets: Option<Vec<StepId>>,
+        who: &str,
+    ) -> Result<(), Refusal> {
+        self.ask(|reply| Cmd::Start {
+            project: project.into(),
+            worktree: worktree.into(),
+            targets,
+            who: who.into(),
+            reply,
+        })
+        .await
+    }
+
+    /// Stops steps of a worktree and what waits for them. No targets: everything.
+    pub async fn stop_steps(
+        &self,
+        project: &str,
+        worktree: &str,
+        targets: Option<Vec<StepId>>,
+        who: &str,
+    ) -> Result<(), Refusal> {
+        self.ask(|reply| Cmd::Stop {
+            project: project.into(),
+            worktree: worktree.into(),
+            targets,
+            who: who.into(),
+            reply,
+        })
+        .await
+    }
+
+    /// Runs an action in a worktree, starting what it needs first.
+    pub async fn run_action(
+        &self,
+        project: &str,
+        worktree: &str,
+        action: StepId,
+        who: &str,
+    ) -> Result<(), Refusal> {
+        self.ask(|reply| Cmd::Run {
+            project: project.into(),
+            worktree: worktree.into(),
+            action,
+            who: who.into(),
+            reply,
+        })
+        .await
+    }
+
+    /// Checks and, unless it is a dry run or has problems, saves a recipe.
+    pub async fn set_recipe(
+        &self,
+        project: &str,
+        recipe: Recipe,
+        who: &str,
+        dry_run: bool,
+    ) -> Result<RecipeOutcome, Refusal> {
+        self.ask(|reply| Cmd::SetRecipe {
+            project: project.into(),
+            recipe,
+            who: who.into(),
+            dry_run,
+            reply,
+        })
+        .await
+    }
+
+    /// Undoes the last recipe change, or change `change` and those after it.
+    pub async fn undo(&self, project: &str, change: Option<u64>, who: &str) -> Result<(), Refusal> {
+        self.ask(|reply| Cmd::Undo {
+            project: project.into(),
+            change,
+            who: who.into(),
+            reply,
+        })
+        .await
+    }
+
+    /// Pins or unpins a worktree against idle stops.
+    pub async fn keep_running(
+        &self,
+        project: &str,
+        worktree: &str,
+        keep: bool,
+    ) -> Result<(), Refusal> {
+        self.ask(|reply| Cmd::KeepRunning {
+            project: project.into(),
+            worktree: worktree.into(),
+            keep,
+            reply,
+        })
+        .await
+    }
+
+    /// Saves new settings and looks for repositories again.
+    pub async fn set_settings(&self, settings: Settings) -> Result<(), Refusal> {
+        self.ask(|reply| Cmd::SetSettings { settings, reply }).await
+    }
+
+    /// Tells the supervisor a host had a request, for idle stops.
+    pub fn touch(&self, host: &str) {
+        let _ = self.tx.try_send(Cmd::Touch {
+            host: host.to_owned(),
+        });
+    }
+
+    /// Where a host name goes.
+    pub async fn resolve(&self, host: &str) -> Option<Route> {
+        let (reply, rx) = oneshot::channel();
+        let _ = self
+            .tx
+            .send(Cmd::Resolve {
+                host: host.to_owned(),
+                reply,
+            })
+            .await;
+        rx.await.ok().flatten()
+    }
+
+    /// Reports the proxy's state.
+    pub async fn set_proxy(&self, proxy: ProxyView) {
+        let _ = self.tx.send(Cmd::Proxy(proxy)).await;
+    }
+
+    /// Looks for repositories in the settings' folders again, in the background.
+    pub fn rescan(&self) {
+        let _ = self.tx.try_send(Cmd::Rescan);
+    }
+}
+
+struct Project {
+    id: String,
+    label: String,
+    name: String,
+    common: PathBuf,
+    main: PathBuf,
+    pm: Option<PackageManager>,
+    file: ProjectFile,
+    worktrees: Vec<Wt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Wt {
+    key: String,
+    label: String,
+    branch: Option<String>,
+    path: PathBuf,
+    main: bool,
+    last_active: u64,
+}
+
+#[derive(Debug)]
+struct Inst {
+    state: State,
+    since: u64,
+    port: Option<u16>,
+    pid: Option<u32>,
+    generation: u64,
+    external: bool,
+    ready_task: Option<tokio::task::AbortHandle>,
+    started_at: u64,
+}
+
+impl Inst {
+    fn new() -> Self {
+        Self {
+            state: State::Off,
+            since: now(),
+            port: None,
+            pid: None,
+            generation: 0,
+            external: false,
+            ready_task: None,
+            started_at: 0,
+        }
+    }
+}
+
+struct Run {
+    record: RunRecord,
+    pid: Option<u32>,
+    generation: u64,
+}
+
+/// A running process, kept on disk to adopt it after a restart.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct InstanceRecord {
+    project: String,
+    worktree: String,
+    step: StepId,
+    pid: u32,
+    port: Option<u16>,
+    process_start: u64,
+    started_at: u64,
+}
+
+struct Sup {
+    home: Home,
+    settings: Settings,
+    base_env: BTreeMap<String, String>,
+    projects: BTreeMap<String, Project>,
+    instances: BTreeMap<Key, Inst>,
+    runs: BTreeMap<Key, Run>,
+    generation: u64,
+    proxy: ProxyView,
+    tx: mpsc::Sender<Cmd>,
+    updates: broadcast::Sender<Update>,
+    adopted: bool,
+    last_scan: Option<Instant>,
+    dirty_instances: bool,
+    /// Fingerprints of once-steps now running, saved when they succeed.
+    pending_fingerprints: BTreeMap<Key, String>,
+}
+
+impl Sup {
+    async fn run(mut self, mut rx: mpsc::Receiver<Cmd>) {
+        self.start_scan();
+        while let Some(cmd) = rx.recv().await {
+            self.handle(cmd);
+            if self.dirty_instances {
+                self.save_instances();
+                self.dirty_instances = false;
+            }
+        }
+    }
+
+    fn handle(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Snapshot(reply) => {
+                let _ = reply.send(self.snapshot());
+            }
+            Cmd::Start {
+                project,
+                worktree,
+                targets,
+                who,
+                reply,
+            } => {
+                let r = self.start(&project, &worktree, targets, &who);
+                let _ = reply.send(r);
+            }
+            Cmd::Stop {
+                project,
+                worktree,
+                targets,
+                who,
+                reply,
+            } => {
+                let r = self.stop(&project, &worktree, targets, &who);
+                let _ = reply.send(r);
+            }
+            Cmd::Signal { keys, kill } => self.signal(&keys, kill),
+            Cmd::AnyActive { keys, reply } => {
+                let active = keys.iter().any(|k| {
+                    self.instances.get(k).is_some_and(|i| i.state.is_active())
+                        || self.runs.get(k).is_some_and(|r| {
+                            matches!(r.record.status, RunStatus::Running | RunStatus::Waiting)
+                        })
+                });
+                let _ = reply.send(active);
+            }
+            Cmd::Run {
+                project,
+                worktree,
+                action,
+                who,
+                reply,
+            } => {
+                let r = self.run_action(&project, &worktree, action, &who);
+                let _ = reply.send(r);
+            }
+            Cmd::SetRecipe {
+                project,
+                recipe,
+                who,
+                dry_run,
+                reply,
+            } => {
+                let r = self.set_recipe(&project, recipe, &who, dry_run);
+                let _ = reply.send(r);
+            }
+            Cmd::Undo {
+                project,
+                change,
+                who,
+                reply,
+            } => {
+                let r = self.undo(&project, change, &who);
+                let _ = reply.send(r);
+            }
+            Cmd::KeepRunning {
+                project,
+                worktree,
+                keep,
+                reply,
+            } => {
+                let r = self.keep(&project, &worktree, keep);
+                let _ = reply.send(r);
+            }
+            Cmd::SetSettings { settings, reply } => {
+                let folders_changed = settings.folders != self.settings.folders;
+                self.settings = settings;
+                let r = self
+                    .settings
+                    .save(&self.home)
+                    .map_err(|e| Refusal::invalid(e.to_string()));
+                let _ = reply.send(r);
+                if folders_changed {
+                    self.last_scan = None;
+                    self.start_scan();
+                }
+                self.emit_snapshot();
+            }
+            Cmd::Touch { host } => {
+                if let Some((p, w, _)) = self.route_for(&host)
+                    && let Some(wt) = self
+                        .projects
+                        .get_mut(&p)
+                        .and_then(|pr| pr.worktrees.iter_mut().find(|x| x.key == w))
+                {
+                    wt.last_active = now();
+                }
+            }
+            Cmd::Resolve { host, reply } => {
+                let route = self.route_for(&host).map(|(p, w, step)| {
+                    let key = (p.clone(), w.clone(), step.clone());
+                    let inst = self.instances.get(&key);
+                    let label = self.wt(&p, &w).map(|x| x.label.clone()).unwrap_or_default();
+                    Route {
+                        project: p,
+                        worktree: w,
+                        worktree_label: label,
+                        step,
+                        port: inst
+                            .filter(|i| i.state == State::Ready)
+                            .and_then(|i| i.port),
+                        state: inst.map_or(State::Off, |i| i.state.clone()),
+                    }
+                });
+                let _ = reply.send(route);
+            }
+            Cmd::Proxy(view) => {
+                self.proxy = view;
+                self.emit_snapshot();
+            }
+            Cmd::Repos(repos) => {
+                self.reconcile(repos);
+                if !self.adopted {
+                    self.adopted = true;
+                    self.adopt();
+                }
+            }
+            Cmd::Rescan => self.start_scan(),
+            Cmd::Exited {
+                key,
+                generation,
+                code,
+                signal,
+            } => self.on_exit(key, generation, code, signal),
+            Cmd::ReadyPassed { key, generation } => {
+                if self
+                    .instances
+                    .get(&key)
+                    .is_some_and(|i| i.generation == generation)
+                {
+                    self.apply(&key, &Event::ReadyCheckPassed);
+                    self.advance();
+                }
+            }
+            Cmd::TimedOut {
+                key,
+                generation,
+                seconds,
+            } => {
+                if self
+                    .instances
+                    .get(&key)
+                    .is_some_and(|i| i.generation == generation && i.state == State::Starting)
+                {
+                    self.apply(&key, &Event::TimedOut { seconds });
+                    if let Some(pid) = self.instances.get(&key).and_then(|i| i.pid) {
+                        procs::kill(pid);
+                    }
+                    self.advance();
+                }
+            }
+            Cmd::RunExited {
+                key,
+                generation,
+                code,
+            } => self.on_run_exit(key, generation, code),
+            Cmd::Tick => self.tick(),
+        }
+    }
+
+    // ---- projects and worktrees ------------------------------------------
+
+    fn start_scan(&mut self) {
+        self.last_scan = Some(Instant::now());
+        let folders = self.settings.folders.clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let repos =
+                tokio::task::spawn_blocking(move || git::find_repositories(&folders, SEARCH_DEPTH))
+                    .await
+                    .unwrap_or_default();
+            let _ = tx.send(Cmd::Repos(repos)).await;
+        });
+    }
+
+    fn reconcile(&mut self, repos: Vec<PathBuf>) {
+        let wanted: BTreeSet<String> = repos.iter().map(|c| id_for(c)).collect();
+        let gone: Vec<String> = self
+            .projects
+            .keys()
+            .filter(|id| !wanted.contains(*id))
+            .cloned()
+            .collect();
+        let mut changed = !gone.is_empty();
+        for id in gone {
+            self.drop_project(&id);
+        }
+        for common in repos {
+            let id = id_for(&common);
+            if self.projects.contains_key(&id) {
+                continue;
+            }
+            let Some(main) = git::main_checkout(&common) else {
+                continue;
+            };
+            let file = match ProjectFile::load(&self.home, &id) {
+                Some(f) => f,
+                None => {
+                    let mut f = ProjectFile {
+                        common_dir: common.clone(),
+                        ..Default::default()
+                    };
+                    let proposal = scan::propose(&main);
+                    if !proposal.steps.is_empty() || !proposal.actions.is_empty() {
+                        f.change_recipe(
+                            proposal,
+                            "Portplane",
+                            "Proposed from the repository".into(),
+                        );
+                    }
+                    f.save(&self.home, &id);
+                    f
+                }
+            };
+            let name = main
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| id.clone());
+            self.projects.insert(
+                id.clone(),
+                Project {
+                    id,
+                    label: String::new(),
+                    name,
+                    common,
+                    pm: scan::package_manager(&main),
+                    main,
+                    file,
+                    worktrees: Vec::new(),
+                },
+            );
+            changed = true;
+        }
+        if changed {
+            // Labels unique across projects, in order of their folders.
+            let mut order: Vec<(&PathBuf, &String)> =
+                self.projects.values().map(|p| (&p.main, &p.id)).collect();
+            order.sort();
+            let ids: Vec<String> = order.iter().map(|(_, id)| (*id).clone()).collect();
+            let names: Vec<String> = ids
+                .iter()
+                .map(|id| self.projects[id].name.clone())
+                .collect();
+            for (id, l) in ids.iter().zip(unique_labels(&names)) {
+                if let Some(p) = self.projects.get_mut(id) {
+                    p.label = l;
+                }
+            }
+            for id in ids {
+                self.refresh_worktrees(&id, false);
+            }
+            self.emit_snapshot();
+        }
+    }
+
+    fn drop_project(&mut self, id: &str) {
+        let keys: Vec<Key> = self
+            .instances
+            .keys()
+            .filter(|k| k.0 == id)
+            .cloned()
+            .collect();
+        self.signal(&keys, false);
+        self.instances.retain(|k, _| k.0 != id);
+        self.runs.retain(|k, _| k.0 != id);
+        self.projects.remove(id);
+    }
+
+    /// Reads a project's worktrees again. Returns whether they changed.
+    fn refresh_worktrees(&mut self, id: &str, emit: bool) -> bool {
+        let Some(p) = self.projects.get(id) else {
+            return false;
+        };
+        let infos = git::worktrees(&p.common);
+        let mut names: Vec<String> = vec!["main".to_owned()];
+        for i in infos.iter().filter(|i| !i.main) {
+            let fallback = i
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            names.push(i.branch.clone().unwrap_or(fallback));
+        }
+        let labels = unique_labels(&names);
+        let mut labels_iter = labels.into_iter().skip(1);
+        let new: Vec<Wt> = infos
+            .iter()
+            .map(|i| {
+                let label = if i.main {
+                    "main".to_owned()
+                } else {
+                    labels_iter
+                        .next()
+                        .unwrap_or_else(|| label(&i.path.to_string_lossy()))
+                };
+                let key = id_for(&i.path);
+                let last = p
+                    .worktrees
+                    .iter()
+                    .find(|w| w.key == key)
+                    .map_or(0, |w| w.last_active);
+                Wt {
+                    key,
+                    label,
+                    branch: i.branch.clone(),
+                    path: i.path.clone(),
+                    main: i.main,
+                    last_active: last,
+                }
+            })
+            .collect();
+        let same = new.len() == p.worktrees.len()
+            && new
+                .iter()
+                .zip(&p.worktrees)
+                .all(|(a, b)| a.key == b.key && a.label == b.label && a.branch == b.branch);
+        if same {
+            return false;
+        }
+        let gone: Vec<String> = p
+            .worktrees
+            .iter()
+            .filter(|w| !new.iter().any(|n| n.key == w.key))
+            .map(|w| w.key.clone())
+            .collect();
+        let pid = p.id.clone();
+        if let Some(p) = self.projects.get_mut(id) {
+            p.worktrees = new;
+        }
+        for w in gone {
+            let keys: Vec<Key> = self
+                .instances
+                .keys()
+                .filter(|k| k.0 == pid && k.1 == w)
+                .cloned()
+                .collect();
+            self.signal(&keys, true);
+            self.instances.retain(|k, _| !(k.0 == pid && k.1 == w));
+            self.runs.retain(|k, _| !(k.0 == pid && k.1 == w));
+        }
+        if emit {
+            self.emit_project(&pid);
+        }
+        true
+    }
+
+    fn tick(&mut self) {
+        let ids: Vec<String> = self.projects.keys().cloned().collect();
+        for id in ids {
+            self.refresh_worktrees(&id, true);
+        }
+        if self
+            .last_scan
+            .is_none_or(|t| t.elapsed() > Duration::from_secs(30))
+        {
+            self.start_scan();
+        }
+        self.idle_check();
+    }
+
+    fn idle_check(&mut self) {
+        if !self.proxy.running || self.settings.idle_minutes == 0 {
+            return;
+        }
+        let limit = u64::from(self.settings.idle_minutes) * 60;
+        let t = now();
+        let mut idle: Vec<(String, String)> = Vec::new();
+        for p in self.projects.values() {
+            for w in &p.worktrees {
+                if p.file.keep_running.contains(&w.key) || t.saturating_sub(w.last_active) < limit {
+                    continue;
+                }
+                let active = self.instances.iter().any(|(k, i)| {
+                    k.0 == p.id && k.1 == w.key && i.state.is_active() && !i.external
+                });
+                if active {
+                    idle.push((p.id.clone(), w.key.clone()));
+                }
+            }
+        }
+        for (p, w) in idle {
+            let _ = self.stop(&p, &w, None, "idle");
+        }
+    }
+
+    fn wt(&self, project: &str, key: &str) -> Option<&Wt> {
+        self.projects
+            .get(project)?
+            .worktrees
+            .iter()
+            .find(|w| w.key == key)
+    }
+
+    /// Finds a worktree by key or label.
+    fn find_wt(&self, project: &str, worktree: &str) -> Result<(String, String), Refusal> {
+        let p = self.find_project(project)?;
+        let w = p
+            .worktrees
+            .iter()
+            .find(|w| w.key == worktree || w.label == worktree)
+            .ok_or_else(|| {
+                Refusal::not_found(format!("{} has no worktree “{worktree}”", p.label))
+            })?;
+        Ok((p.id.clone(), w.key.clone()))
+    }
+
+    /// Finds a project by id or label.
+    fn find_project(&self, project: &str) -> Result<&Project, Refusal> {
+        self.projects
+            .get(project)
+            .or_else(|| self.projects.values().find(|p| p.label == project))
+            .ok_or_else(|| Refusal::not_found(format!("No project “{project}”")))
+    }
+
+    // ---- starting and stopping ------------------------------------------
+
+    fn start(
+        &mut self,
+        project: &str,
+        worktree: &str,
+        targets: Option<Vec<StepId>>,
+        who: &str,
+    ) -> Result<(), Refusal> {
+        let (pid, wkey) = self.find_wt(project, worktree)?;
+        let p = &self.projects[&pid];
+        let recipe = p.file.recipe.clone();
+        if let Some(problem) = check(&recipe).first() {
+            return Err(Refusal::invalid(problem.message()));
+        }
+        let targets = match targets {
+            Some(t) if !t.is_empty() => {
+                if let Some(bad) = t.iter().find(|s| recipe.step(s).is_none()) {
+                    return Err(Refusal::not_found(format!("No step “{bad}” in the recipe")));
+                }
+                t
+            }
+            _ => match recipe.main_step() {
+                Some(s) => vec![s.id.clone()],
+                None => return Err(Refusal::invalid("The recipe has no services yet")),
+            },
+        };
+        let plan = order::plan(&recipe, &targets)
+            .map_err(|c| Refusal::invalid(format!("Loop: {:?}", c.0)))?;
+        let fresh = !self
+            .instances
+            .iter()
+            .any(|(k, i)| k.0 == pid && k.1 == wkey && i.state.is_active());
+        for id in plan.into_iter().flatten() {
+            let key = (pid.clone(), wkey.clone(), id.clone());
+            let step = recipe.step(&id).expect("planned steps exist");
+            let inst = self.instances.entry(key.clone()).or_insert_with(Inst::new);
+            let rerun = match &inst.state {
+                State::Done => fresh && step.kind == Kind::Once,
+                State::Off | State::Failed { .. } | State::Blocked { .. } => true,
+                _ => false,
+            };
+            if rerun {
+                self.apply(&key, &Event::Start);
+            }
+        }
+        if let Some(w) = self
+            .projects
+            .get_mut(&pid)
+            .and_then(|p| p.worktrees.iter_mut().find(|w| w.key == wkey))
+        {
+            w.last_active = now();
+        }
+        if who != "you" {
+            let label = self.wt(&pid, &wkey).map(|w| w.label.clone());
+            self.activity(
+                who,
+                format!(
+                    "started {}",
+                    targets
+                        .iter()
+                        .map(StepId::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                Some(&pid),
+                label,
+                None,
+            );
+        }
+        self.advance();
+        Ok(())
+    }
+
+    fn stop(
+        &mut self,
+        project: &str,
+        worktree: &str,
+        targets: Option<Vec<StepId>>,
+        who: &str,
+    ) -> Result<(), Refusal> {
+        let (pid, wkey) = self.find_wt(project, worktree)?;
+        let recipe = self.projects[&pid].file.recipe.clone();
+        let active: Vec<StepId> = self
+            .instances
+            .iter()
+            .filter(|(k, i)| {
+                k.0 == pid
+                    && k.1 == wkey
+                    && (i.state.is_active() || matches!(i.state, State::Blocked { .. }))
+            })
+            .map(|(k, _)| k.2.clone())
+            .collect();
+        let chosen: Vec<StepId> = match &targets {
+            Some(t) if !t.is_empty() => {
+                // The targets and whatever waits for them.
+                let mut set: BTreeSet<StepId> = t.iter().cloned().collect();
+                for s in t {
+                    set.extend(order::dependents(&recipe, s));
+                }
+                active.into_iter().filter(|s| set.contains(s)).collect()
+            }
+            _ => active,
+        };
+        // Runs of the worktree stop with it.
+        if targets.is_none() {
+            let runs: Vec<Key> = self
+                .runs
+                .keys()
+                .filter(|k| k.0 == pid && k.1 == wkey)
+                .cloned()
+                .collect();
+            for k in runs {
+                self.cancel_run(&k);
+            }
+        }
+        // Blocked and waiting ones need no signal.
+        for s in &chosen {
+            let key = (pid.clone(), wkey.clone(), s.clone());
+            let st = self.instances.get(&key).map(|i| i.state.clone());
+            if matches!(st, Some(State::Waiting) | Some(State::Blocked { .. })) {
+                self.apply(&key, &Event::Stop);
+            }
+        }
+        let columns = order::stop_order(&recipe, &chosen).unwrap_or_else(|_| vec![chosen.clone()]);
+        let columns: Vec<Vec<Key>> = columns
+            .into_iter()
+            .map(|c| {
+                c.into_iter()
+                    .map(|s| (pid.clone(), wkey.clone(), s))
+                    .collect()
+            })
+            .collect();
+        if who != "you" && !chosen.is_empty() {
+            let label = self.wt(&pid, &wkey).map(|w| w.label.clone());
+            let what = if who == "idle" {
+                "stopped after being idle".to_owned()
+            } else {
+                "stopped the worktree".to_owned()
+            };
+            self.activity(who, what, Some(&pid), label, None);
+        }
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            for col in columns {
+                let _ = tx
+                    .send(Cmd::Signal {
+                        keys: col.clone(),
+                        kill: false,
+                    })
+                    .await;
+                let deadline = Instant::now() + STOP_GRACE;
+                loop {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let (reply, rx) = oneshot::channel();
+                    let _ = tx
+                        .send(Cmd::AnyActive {
+                            keys: col.clone(),
+                            reply,
+                        })
+                        .await;
+                    if !rx.await.unwrap_or(false) {
+                        break;
+                    }
+                    if Instant::now() > deadline {
+                        let _ = tx
+                            .send(Cmd::Signal {
+                                keys: col.clone(),
+                                kill: true,
+                            })
+                            .await;
+                        break;
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Sends the stop signal to instances (and runs) and moves them on.
+    fn signal(&mut self, keys: &[Key], kill: bool) {
+        for key in keys {
+            if let Some(inst) = self.instances.get(key) {
+                match (&inst.state, inst.pid) {
+                    (State::Starting | State::Ready, Some(pid)) => {
+                        if kill {
+                            procs::kill(pid);
+                        } else {
+                            procs::terminate(pid);
+                        }
+                        self.apply(key, &Event::Stop);
+                    }
+                    (State::Stopping, Some(pid)) => {
+                        if kill {
+                            procs::kill(pid);
+                        }
+                    }
+                    (State::Ready | State::Starting, None) => {
+                        // External: nothing of ours to stop.
+                        self.apply(key, &Event::Stop);
+                        if let Some(i) = self.instances.get_mut(key) {
+                            i.state = State::Off;
+                            i.external = false;
+                        }
+                        self.emit_worktree(&key.0, &key.1);
+                    }
+                    (State::Waiting | State::Blocked { .. }, _) => {
+                        self.apply(key, &Event::Stop);
+                    }
+                    _ => {}
+                }
+            }
+            if self.runs.contains_key(key) {
+                self.cancel_run(key);
+            }
+        }
+    }
+
+    /// Applies an event to an instance; announces the change.
+    fn apply(&mut self, key: &Key, event: &Event) -> bool {
+        let kind = self.step(key).map_or(Kind::Service, |s| s.kind);
+        let Some(inst) = self.instances.get_mut(key) else {
+            return false;
+        };
+        let Some(next) = state::next(&inst.state, event, kind) else {
+            tracing::debug!(?key, ?event, state = ?inst.state, "event ignored");
+            return false;
+        };
+        tracing::info!(project = %key.0, worktree = %key.1, step = %key.2, from = ?inst.state, to = ?next, "state");
+        inst.state = next;
+        inst.since = now();
+        if !matches!(inst.state, State::Starting)
+            && let Some(t) = inst.ready_task.take()
+        {
+            t.abort();
+        }
+        if matches!(inst.state, State::Off | State::Failed { .. } | State::Done) {
+            inst.pid = None;
+            self.dirty_instances = true;
+        }
+        let (p, w) = (key.0.clone(), key.1.clone());
+        self.emit_worktree(&p, &w);
+        true
+    }
+
+    fn step(&self, key: &Key) -> Option<&Step> {
+        self.projects.get(&key.0)?.file.recipe.step(&key.2)
+    }
+
+    /// Moves every waiting instance and run as far as it can go.
+    fn advance(&mut self) {
+        loop {
+            let mut moved = false;
+            let waiting: Vec<Key> = self
+                .instances
+                .iter()
+                .filter(|(_, i)| i.state == State::Waiting)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for key in waiting {
+                let Some(step) = self.step(&key).cloned() else {
+                    self.apply(&key, &Event::Stop);
+                    continue;
+                };
+                match self.needs_status(&key.0, &key.1, &step.needs) {
+                    NeedStatus::Ready => {
+                        self.apply(&key, &Event::NeedsReady);
+                        self.launch(&key, &step);
+                        moved = true;
+                    }
+                    NeedStatus::Failed(by) => {
+                        self.apply(&key, &Event::NeedFailed(by));
+                        moved = true;
+                    }
+                    NeedStatus::Off(needs) => {
+                        for n in needs {
+                            let k = (key.0.clone(), key.1.clone(), n);
+                            self.instances.entry(k.clone()).or_insert_with(Inst::new);
+                            self.apply(&k, &Event::Start);
+                        }
+                        moved = true;
+                    }
+                    NeedStatus::Pending => {}
+                }
+            }
+            let runs: Vec<Key> = self
+                .runs
+                .iter()
+                .filter(|(_, r)| r.record.status == RunStatus::Waiting)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for key in runs {
+                let Some(action) = self
+                    .projects
+                    .get(&key.0)
+                    .and_then(|p| p.file.recipe.action(&key.2))
+                    .cloned()
+                else {
+                    continue;
+                };
+                match self.needs_status(&key.0, &key.1, &action.needs) {
+                    NeedStatus::Ready => {
+                        self.launch_run(&key, &action);
+                        moved = true;
+                    }
+                    NeedStatus::Failed(by) => {
+                        self.finish_run(
+                            &key,
+                            RunStatus::Failed,
+                            None,
+                            Some(format!("{by} failed, so it did not run")),
+                        );
+                        moved = true;
+                    }
+                    NeedStatus::Off(_) | NeedStatus::Pending => {}
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+    }
+
+    fn needs_status(&self, project: &str, worktree: &str, needs: &[StepId]) -> NeedStatus {
+        let mut off = Vec::new();
+        let mut pending = false;
+        for n in needs {
+            let key = (project.to_owned(), worktree.to_owned(), n.clone());
+            match self.instances.get(&key).map(|i| &i.state) {
+                Some(s) if s.lets_dependents_start() => {}
+                Some(State::Failed { .. }) => return NeedStatus::Failed(n.clone()),
+                Some(State::Blocked { .. }) => return NeedStatus::Failed(n.clone()),
+                None | Some(State::Off) => off.push(n.clone()),
+                Some(_) => pending = true,
+            }
+        }
+        if !off.is_empty() {
+            NeedStatus::Off(off)
+        } else if pending {
+            NeedStatus::Pending
+        } else {
+            NeedStatus::Ready
+        }
+    }
+
+    /// The addresses and ports of a worktree's services, as its steps see them.
+    fn siblings(&self, project: &str, worktree: &str) -> Vec<Sibling> {
+        let Some(p) = self.projects.get(project) else {
+            return Vec::new();
+        };
+        p.file
+            .recipe
+            .steps
+            .iter()
+            .filter(|s| s.kind == Kind::Service)
+            .filter_map(|s| {
+                let key = (project.to_owned(), worktree.to_owned(), s.id.clone());
+                let port = self
+                    .instances
+                    .get(&key)
+                    .and_then(|i| i.port)
+                    .or(match s.port {
+                        Port::Fixed(p) => Some(p),
+                        Port::Auto => None,
+                    });
+                let url = self.url(project, worktree, s, port)?;
+                Some(Sibling {
+                    id: s.id.clone(),
+                    url,
+                    port,
+                })
+            })
+            .collect()
+    }
+
+    /// A step's address: through the proxy when it runs, else its port.
+    fn url(&self, project: &str, worktree: &str, step: &Step, port: Option<u16>) -> Option<String> {
+        let p = self.projects.get(project)?;
+        let w = p.worktrees.iter().find(|w| w.key == worktree)?;
+        if self.proxy.running {
+            let main = p.file.recipe.main_step().is_some_and(|m| m.id == step.id);
+            let h = host(
+                &p.label,
+                (!w.main).then_some(w.label.as_str()),
+                step.id.as_str(),
+                main,
+            );
+            Some(match self.proxy.port {
+                Some(443) | None => format!("https://{h}"),
+                Some(port) => format!("https://{h}:{port}"),
+            })
+        } else {
+            port.map(|p| format!("http://127.0.0.1:{p}"))
+        }
+    }
+
+    fn launch(&mut self, key: &Key, step: &Step) {
+        self.generation += 1;
+        let generation = self.generation;
+        let Some(p) = self.projects.get(&key.0) else {
+            return;
+        };
+        let Some(w) = p.worktrees.iter().find(|w| w.key == key.1) else {
+            return;
+        };
+        let cwd = w.path.join(&step.folder);
+        let pm = p.pm.unwrap_or(PackageManager::Npm);
+        let wt_path = w.path.clone();
+        let wt_label = w.label.clone();
+
+        // Once-steps whose files did not change are done already.
+        let fp_key = format!("{}/{}", key.1, key.2);
+        let fingerprint = match &step.when {
+            When::FilesChanged { files } => Some(fingerprint(&cwd, files, step)),
+            When::EveryStart => None,
+        };
+        if step.kind == Kind::Once
+            && let Some(fpv) = &fingerprint
+            && p.file.fingerprints.get(&fp_key) == Some(fpv)
+        {
+            if let Some(i) = self.instances.get_mut(key) {
+                i.generation = generation;
+            }
+            self.apply(
+                key,
+                &Event::Exited {
+                    code: Some(0),
+                    signal: None,
+                },
+            );
+            return;
+        }
+
+        // The port.
+        let taken: Vec<u16> = self
+            .instances
+            .iter()
+            .filter(|(k, i)| *k != key && i.state.is_active())
+            .filter_map(|(_, i)| i.port)
+            .collect();
+        let previous = self.instances.get(key).and_then(|i| i.port);
+        let port = match (step.kind, step.port) {
+            (Kind::Once, _) => None,
+            (Kind::Service, Port::Fixed(port)) => {
+                if procs::port_in_use(port) {
+                    // Already answering: a shared database, or one started by hand.
+                    if let Some(i) = self.instances.get_mut(key) {
+                        i.generation = generation;
+                        i.port = Some(port);
+                        i.external = true;
+                    }
+                    self.apply(key, &Event::ReadyCheckPassed);
+                    return;
+                }
+                Some(port)
+            }
+            (Kind::Service, Port::Auto) => {
+                match previous.filter(|p| !taken.contains(p) && !procs::port_in_use(*p)) {
+                    Some(p) => Some(p),
+                    None => match procs::free_port(&taken) {
+                        Ok(p) => Some(p),
+                        Err(e) => {
+                            self.apply(key, &Event::SpawnFailed(e.to_string()));
+                            return;
+                        }
+                    },
+                }
+            }
+        };
+
+        let script = match &step.command {
+            Command::Script { name } => {
+                scan::package(&wt_path, &step.folder).and_then(|pk| pk.scripts.get(name).cloned())
+            }
+            Command::Exec { .. } => None,
+        };
+        let mut argv = launch::argv(&step.command, pm, script.as_deref(), port);
+        if uses_mise(&wt_path, &cwd, &self.base_env) {
+            argv.splice(
+                0..0,
+                ["mise".to_owned(), "exec".to_owned(), "--".to_owned()],
+            );
+        }
+        let url = self.url(&key.0, &key.1, step, port);
+        let siblings = self.siblings(&key.0, &key.1);
+        let ca = self
+            .proxy
+            .ca_file
+            .as_ref()
+            .map(|c| c.to_string_lossy().into_owned());
+        let env = launch::environment(
+            step,
+            &launch::Context {
+                base: &self.base_env,
+                port,
+                url: url.as_deref(),
+                siblings: &siblings,
+                worktree: &wt_label,
+                ca_file: ca.as_deref(),
+            },
+        );
+        let log = self.home.log(&key.0, &key.1, key.2.as_str());
+        tracing::info!(step = %key.2, ?argv, cwd = %cwd.display(), ?port, "launching");
+        let child = match procs::spawn(&argv, &cwd, &env, &log) {
+            Ok(c) => c,
+            Err(e) => {
+                let msg = format!(
+                    "Could not start {}: {e}",
+                    argv.first().map(String::as_str).unwrap_or("?")
+                );
+                let _ = std::fs::write(&log, format!("{msg}\n"));
+                if let Some(i) = self.instances.get_mut(key) {
+                    i.generation = generation;
+                }
+                self.apply(key, &Event::SpawnFailed(msg));
+                return;
+            }
+        };
+        let pid = child.id();
+        if let Some(fp) = fingerprint {
+            // Remembered on success, in on_exit.
+            self.pending_fingerprints.insert(key.clone(), fp);
+        }
+        let timeout = self.settings.ready_timeout_seconds;
+        let inst = self
+            .instances
+            .get_mut(key)
+            .expect("launched instances exist");
+        inst.generation = generation;
+        inst.pid = pid;
+        inst.port = port;
+        inst.external = false;
+        inst.started_at = now();
+        self.dirty_instances = true;
+
+        // Wait for the exit.
+        let tx = self.tx.clone();
+        let k = key.clone();
+        let mut child = child;
+        tokio::spawn(async move {
+            let status = child.wait().await;
+            let (code, signal) = match status {
+                Ok(s) => (s.code(), exit_signal(&s)),
+                Err(_) => (None, None),
+            };
+            let _ = tx
+                .send(Cmd::Exited {
+                    key: k,
+                    generation,
+                    code,
+                    signal,
+                })
+                .await;
+        });
+        self.watch_ready(key, generation, &step.ready, port, log, timeout);
+        self.emit_worktree(&key.0, &key.1);
+    }
+
+    fn watch_ready(
+        &mut self,
+        key: &Key,
+        generation: u64,
+        ready: &Ready,
+        port: Option<u16>,
+        log: PathBuf,
+        timeout: u64,
+    ) {
+        if *ready == Ready::Finished {
+            return;
+        }
+        let tx = self.tx.clone();
+        let k = key.clone();
+        let ready = ready.clone();
+        let task = tokio::spawn(async move {
+            let start = Instant::now();
+            loop {
+                let ok = match &ready {
+                    Ready::Address { path } => match port {
+                        Some(p) => ready::http(p, path.as_deref()).await,
+                        None => false,
+                    },
+                    Ready::Port => match port {
+                        Some(p) => ready::port(p).await,
+                        None => false,
+                    },
+                    Ready::Output { contains } => {
+                        let (log, needle) = (log.clone(), contains.clone());
+                        tokio::task::spawn_blocking(move || logs::contains(&log, &needle))
+                            .await
+                            .unwrap_or(false)
+                    }
+                    Ready::Finished => false,
+                };
+                if ok {
+                    let _ = tx.send(Cmd::ReadyPassed { key: k, generation }).await;
+                    return;
+                }
+                if timeout > 0 && start.elapsed() > Duration::from_secs(timeout) {
+                    let _ = tx
+                        .send(Cmd::TimedOut {
+                            key: k,
+                            generation,
+                            seconds: timeout,
+                        })
+                        .await;
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        });
+        if let Some(i) = self.instances.get_mut(key) {
+            i.ready_task = Some(task.abort_handle());
+        }
+    }
+
+    fn on_exit(&mut self, key: Key, generation: u64, code: Option<i32>, signal: Option<i32>) {
+        let Some(inst) = self.instances.get(&key) else {
+            return;
+        };
+        if inst.generation != generation {
+            return;
+        }
+        // Whatever the group left behind goes too.
+        if let Some(pid) = inst.pid {
+            procs::kill(pid);
+        }
+        let fp = self.pending_fingerprints.remove(&key);
+        let applied = self.apply(&key, &Event::Exited { code, signal });
+        if applied
+            && code == Some(0)
+            && let (Some(fp), Some(p)) = (fp, self.projects.get_mut(&key.0))
+            && p.file
+                .recipe
+                .step(&key.2)
+                .is_some_and(|s| s.kind == Kind::Once)
+        {
+            p.file
+                .fingerprints
+                .insert(format!("{}/{}", key.1, key.2), fp);
+            p.file.save(&self.home, &key.0);
+        }
+        self.advance();
+    }
+
+    // ---- actions ------------------------------------------------------------
+
+    fn run_action(
+        &mut self,
+        project: &str,
+        worktree: &str,
+        action: StepId,
+        who: &str,
+    ) -> Result<(), Refusal> {
+        let (pid, wkey) = self.find_wt(project, worktree)?;
+        let recipe = self.projects[&pid].file.recipe.clone();
+        let a = recipe
+            .action(&action)
+            .cloned()
+            .ok_or_else(|| Refusal::not_found(format!("No action “{action}” in the recipe")))?;
+        let key = (pid.clone(), wkey.clone(), action.clone());
+        if self
+            .runs
+            .get(&key)
+            .is_some_and(|r| matches!(r.record.status, RunStatus::Waiting | RunStatus::Running))
+        {
+            return Ok(()); // Joins the run already going.
+        }
+        self.runs.insert(
+            key.clone(),
+            Run {
+                record: RunRecord {
+                    status: RunStatus::Waiting,
+                    who: who.to_owned(),
+                    started_at: now(),
+                    finished_at: None,
+                    exit_code: None,
+                    summary: None,
+                    last_lines: vec![],
+                    note: None,
+                },
+                pid: None,
+                generation: 0,
+            },
+        );
+        if !a.needs.is_empty() {
+            self.start(&pid, &wkey, Some(a.needs.clone()), "you")?;
+        }
+        if who != "you" {
+            let label = self.wt(&pid, &wkey).map(|w| w.label.clone());
+            self.activity(who, format!("ran {action}"), Some(&pid), label, None);
+        }
+        self.emit_worktree(&pid, &wkey);
+        self.advance();
+        Ok(())
+    }
+
+    fn launch_run(&mut self, key: &Key, action: &portplane_core::Action) {
+        self.generation += 1;
+        let generation = self.generation;
+        let Some(p) = self.projects.get(&key.0) else {
+            return;
+        };
+        let Some(w) = p.worktrees.iter().find(|w| w.key == key.1) else {
+            return;
+        };
+        let cwd = w.path.join(&action.folder);
+        let pm = p.pm.unwrap_or(PackageManager::Npm);
+        let mut argv = launch::argv(&action.command, pm, None, None);
+        if uses_mise(&w.path, &cwd, &self.base_env) {
+            argv.splice(
+                0..0,
+                ["mise".to_owned(), "exec".to_owned(), "--".to_owned()],
+            );
+        }
+        // An action is launched like a once-step, without a port of its own.
+        let as_step = Step {
+            id: action.id.clone(),
+            folder: action.folder.clone(),
+            command: action.command.clone(),
+            kind: Kind::Once,
+            ready: Ready::Finished,
+            needs: action.needs.clone(),
+            main: false,
+            port: Port::Auto,
+            when: When::EveryStart,
+            env: BTreeMap::new(),
+        };
+        let siblings = self.siblings(&key.0, &key.1);
+        let ca = self
+            .proxy
+            .ca_file
+            .as_ref()
+            .map(|c| c.to_string_lossy().into_owned());
+        let mut env = launch::environment(
+            &as_step,
+            &launch::Context {
+                base: &self.base_env,
+                port: None,
+                url: None,
+                siblings: &siblings,
+                worktree: &w.label,
+                ca_file: ca.as_deref(),
+            },
+        );
+        env.insert("CI".into(), "1".into());
+        let log = self.home.log(&key.0, &key.1, &format!("action-{}", key.2));
+        match procs::spawn(&argv, &cwd, &env, &log) {
+            Ok(mut child) => {
+                let pid = child.id();
+                if let Some(r) = self.runs.get_mut(key) {
+                    r.record.status = RunStatus::Running;
+                    r.record.started_at = now();
+                    r.pid = pid;
+                    r.generation = generation;
+                }
+                let tx = self.tx.clone();
+                let k = key.clone();
+                tokio::spawn(async move {
+                    let code = child.wait().await.ok().and_then(|s| s.code());
+                    let _ = tx
+                        .send(Cmd::RunExited {
+                            key: k,
+                            generation,
+                            code,
+                        })
+                        .await;
+                });
+                self.emit_worktree(&key.0, &key.1);
+            }
+            Err(e) => {
+                let note = format!(
+                    "Could not start {}: {e}",
+                    argv.first().map(String::as_str).unwrap_or("?")
+                );
+                self.finish_run(key, RunStatus::Failed, None, Some(note));
+            }
+        }
+    }
+
+    fn on_run_exit(&mut self, key: Key, generation: u64, code: Option<i32>) {
+        let Some(r) = self.runs.get(&key) else { return };
+        if r.generation != generation || r.record.status != RunStatus::Running {
+            return;
+        }
+        if let Some(pid) = r.pid {
+            procs::kill(pid);
+        }
+        let status = if code == Some(0) {
+            RunStatus::Passed
+        } else {
+            RunStatus::Failed
+        };
+        self.finish_run(&key, status, code, None);
+    }
+
+    fn cancel_run(&mut self, key: &Key) {
+        let Some(r) = self.runs.get(key) else { return };
+        if !matches!(r.record.status, RunStatus::Waiting | RunStatus::Running) {
+            return;
+        }
+        if let Some(pid) = r.pid {
+            procs::terminate(pid);
+        }
+        self.finish_run(key, RunStatus::Cancelled, None, Some("Stopped".into()));
+    }
+
+    fn finish_run(
+        &mut self,
+        key: &Key,
+        status: RunStatus,
+        code: Option<i32>,
+        note: Option<String>,
+    ) {
+        let log = self.home.log(&key.0, &key.1, &format!("action-{}", key.2));
+        let lines = logs::last_lines(&log, 80);
+        let Some(r) = self.runs.get_mut(key) else {
+            return;
+        };
+        r.record.status = status;
+        r.record.finished_at = Some(now());
+        r.record.exit_code = code;
+        r.record.summary = logs::test_summary(&lines);
+        r.record.last_lines = lines[lines.len().saturating_sub(30)..].to_vec();
+        r.record.note = note;
+        r.pid = None;
+        let record = r.record.clone();
+        if let Some(p) = self.projects.get_mut(&key.0) {
+            p.file.runs.insert(format!("{}/{}", key.1, key.2), record);
+            p.file.save(&self.home, &key.0);
+        }
+        self.emit_worktree(&key.0, &key.1);
+    }
+
+    // ---- recipes ------------------------------------------------------------
+
+    fn set_recipe(
+        &mut self,
+        project: &str,
+        recipe: Recipe,
+        who: &str,
+        dry_run: bool,
+    ) -> Result<RecipeOutcome, Refusal> {
+        let pid = self.find_project(project)?.id.clone();
+        let problems: Vec<ProblemView> = check(&recipe).iter().map(problem_view).collect();
+        let columns = order::columns(&recipe).unwrap_or_default();
+        let before = self.projects[&pid].file.recipe.clone();
+        let summary = describe_change(&before, &recipe);
+        if dry_run || !problems.is_empty() || before == recipe {
+            return Ok(RecipeOutcome {
+                saved: false,
+                change: None,
+                problems,
+                columns,
+                summary,
+            });
+        }
+        let change = {
+            let p = self.projects.get_mut(&pid).expect("found above");
+            let id = p.file.change_recipe(recipe, who, summary.clone());
+            p.file.save(&self.home, &pid);
+            id
+        };
+        self.forget_removed_steps(&pid);
+        self.activity(
+            who,
+            format!("changed the recipe: {summary}"),
+            Some(&pid),
+            None,
+            Some(change),
+        );
+        self.emit_project(&pid);
+        Ok(RecipeOutcome {
+            saved: true,
+            change: Some(change),
+            problems,
+            columns,
+            summary,
+        })
+    }
+
+    fn undo(&mut self, project: &str, change: Option<u64>, who: &str) -> Result<(), Refusal> {
+        let pid = self.find_project(project)?.id.clone();
+        let undone = {
+            let p = self.projects.get_mut(&pid).expect("found above");
+            let c = p
+                .file
+                .undo(change)
+                .ok_or_else(|| Refusal::not_found("Nothing to undo"))?;
+            p.file.save(&self.home, &pid);
+            c
+        };
+        self.forget_removed_steps(&pid);
+        self.activity(
+            who,
+            format!("undid “{}”", undone.summary),
+            Some(&pid),
+            None,
+            None,
+        );
+        self.emit_project(&pid);
+        Ok(())
+    }
+
+    /// Stops and forgets instances of steps no longer in the recipe.
+    fn forget_removed_steps(&mut self, pid: &str) {
+        let recipe = self.projects[pid].file.recipe.clone();
+        let gone: Vec<Key> = self
+            .instances
+            .keys()
+            .filter(|k| k.0 == pid && recipe.step(&k.2).is_none())
+            .cloned()
+            .collect();
+        self.signal(&gone, false);
+        for k in gone {
+            if self.instances.get(&k).is_some_and(|i| !i.state.is_active()) {
+                self.instances.remove(&k);
+            }
+        }
+    }
+
+    fn keep(&mut self, project: &str, worktree: &str, keep: bool) -> Result<(), Refusal> {
+        let (pid, wkey) = self.find_wt(project, worktree)?;
+        let p = self.projects.get_mut(&pid).expect("found above");
+        if keep {
+            p.file.keep_running.insert(wkey.clone());
+        } else {
+            p.file.keep_running.remove(&wkey);
+        }
+        p.file.save(&self.home, &pid);
+        self.emit_worktree(&pid, &wkey);
+        Ok(())
+    }
+
+    // ---- adoption -------------------------------------------------------------
+
+    fn save_instances(&self) {
+        let list: Vec<InstanceRecord> = self
+            .instances
+            .iter()
+            .filter_map(|(k, i)| {
+                let pid = i.pid?;
+                Some(InstanceRecord {
+                    project: k.0.clone(),
+                    worktree: k.1.clone(),
+                    step: k.2.clone(),
+                    pid,
+                    port: i.port,
+                    process_start: procs::start_time(pid).unwrap_or(0),
+                    started_at: i.started_at,
+                })
+            })
+            .collect();
+        if let Err(e) = write_json(&self.home.instances(), &list) {
+            tracing::warn!(error = %e, "could not save running instances");
+        }
+    }
+
+    /// Adopts processes a previous run of the service started.
+    fn adopt(&mut self) {
+        let list: Vec<InstanceRecord> = read_json(&self.home.instances()).unwrap_or_default();
+        for r in list {
+            let key = (r.project.clone(), r.worktree.clone(), r.step.clone());
+            let Some(step) = self.step(&key).cloned() else {
+                continue;
+            };
+            if self.wt(&r.project, &r.worktree).is_none() || !procs::alive(r.pid) {
+                continue;
+            }
+            if r.process_start != 0 && procs::start_time(r.pid) != Some(r.process_start) {
+                continue; // Another process got the same pid.
+            }
+            self.generation += 1;
+            let generation = self.generation;
+            let inst = self.instances.entry(key.clone()).or_insert_with(Inst::new);
+            inst.state = State::Starting;
+            inst.since = now();
+            inst.pid = Some(r.pid);
+            inst.port = r.port;
+            inst.generation = generation;
+            inst.started_at = r.started_at;
+            tracing::info!(step = %key.2, pid = r.pid, "adopted");
+            let log = self.home.log(&key.0, &key.1, key.2.as_str());
+            let ready = if step.ready == Ready::Finished {
+                Ready::Port
+            } else {
+                step.ready.clone()
+            };
+            self.watch_ready(
+                &key,
+                generation,
+                &ready,
+                r.port,
+                log,
+                self.settings.ready_timeout_seconds,
+            );
+            // Not our child: poll for its exit.
+            let tx = self.tx.clone();
+            let k = key.clone();
+            let pid = r.pid;
+            tokio::spawn(async move {
+                while procs::alive(pid) {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                let _ = tx
+                    .send(Cmd::Exited {
+                        key: k,
+                        generation,
+                        code: None,
+                        signal: None,
+                    })
+                    .await;
+            });
+            self.emit_worktree(&key.0, &key.1);
+        }
+        self.dirty_instances = true;
+    }
+
+    // ---- views and updates ----------------------------------------------------
+
+    fn snapshot(&self) -> Snapshot {
+        let mut projects: Vec<ProjectView> = self
+            .projects
+            .values()
+            .map(|p| self.project_view(p))
+            .collect();
+        projects.sort_by(|a, b| a.label.cmp(&b.label));
+        Snapshot {
+            version: crate::VERSION.into(),
+            projects,
+            settings: self.settings.clone(),
+            proxy: self.proxy.clone(),
+        }
+    }
+
+    fn project_view(&self, p: &Project) -> ProjectView {
+        ProjectView {
+            id: p.id.clone(),
+            label: p.label.clone(),
+            name: p.name.clone(),
+            path: p.main.clone(),
+            package_manager: p.pm.map(PackageManager::program),
+            recipe: p.file.recipe.clone(),
+            problems: check(&p.file.recipe).iter().map(problem_view).collect(),
+            columns: order::columns(&p.file.recipe).unwrap_or_default(),
+            history: p
+                .file
+                .history
+                .iter()
+                .rev()
+                .take(10)
+                .map(|c| ChangeView {
+                    id: c.id,
+                    at: c.at,
+                    who: c.who.clone(),
+                    summary: c.summary.clone(),
+                })
+                .collect(),
+            worktrees: p
+                .worktrees
+                .iter()
+                .map(|w| self.worktree_view(p, w))
+                .collect(),
+        }
+    }
+
+    fn worktree_view(&self, p: &Project, w: &Wt) -> WorktreeView {
+        let mut instances = BTreeMap::new();
+        for s in &p.file.recipe.steps {
+            let key = (p.id.clone(), w.key.clone(), s.id.clone());
+            let inst = self.instances.get(&key);
+            let state = inst.map_or(State::Off, |i| i.state.clone());
+            let port = inst.and_then(|i| i.port);
+            let url = if s.kind == Kind::Service {
+                self.url(&p.id, &w.key, s, port)
+            } else {
+                None
+            };
+            let excerpt = if matches!(state, State::Failed { .. }) {
+                logs::last_lines(&self.home.log(&p.id, &w.key, s.id.as_str()), 12)
+            } else {
+                Vec::new()
+            };
+            instances.insert(
+                s.id.clone(),
+                InstanceView {
+                    state,
+                    port: port.filter(|_| inst.is_some_and(|i| i.state.is_active())),
+                    url,
+                    pid: inst.and_then(|i| i.pid),
+                    since: inst.map_or(0, |i| i.since),
+                    external: inst.is_some_and(|i| i.external),
+                    excerpt,
+                },
+            );
+        }
+        let mut runs: BTreeMap<StepId, RunRecord> = BTreeMap::new();
+        for a in &p.file.recipe.actions {
+            let key = (p.id.clone(), w.key.clone(), a.id.clone());
+            if let Some(r) = self.runs.get(&key) {
+                runs.insert(a.id.clone(), r.record.clone());
+            } else if let Some(r) = p.file.runs.get(&format!("{}/{}", w.key, a.id)) {
+                runs.insert(a.id.clone(), r.clone());
+            }
+        }
+        let summary = summarize(instances.values().map(|i| &i.state));
+        let url = p.file.recipe.main_step().and_then(|m| {
+            let port = self
+                .instances
+                .get(&(p.id.clone(), w.key.clone(), m.id.clone()))
+                .and_then(|i| i.port);
+            self.url(&p.id, &w.key, m, port)
+        });
+        let since = self
+            .instances
+            .iter()
+            .filter(|(k, i)| k.0 == p.id && k.1 == w.key && i.state == State::Ready)
+            .map(|(_, i)| i.since)
+            .min();
+        WorktreeView {
+            key: w.key.clone(),
+            label: w.label.clone(),
+            branch: w.branch.clone(),
+            path: w.path.clone(),
+            main: w.main,
+            summary,
+            keep_running: p.file.keep_running.contains(&w.key),
+            url,
+            since,
+            instances,
+            runs,
+        }
+    }
+
+    fn emit(&self, u: Update) {
+        let _ = self.updates.send(u);
+    }
+
+    fn emit_snapshot(&self) {
+        self.emit(Update::Snapshot {
+            snapshot: Box::new(self.snapshot()),
+        });
+    }
+
+    fn emit_project(&self, id: &str) {
+        if let Some(p) = self.projects.get(id) {
+            self.emit(Update::Project {
+                project: Box::new(self.project_view(p)),
+            });
+        }
+    }
+
+    fn emit_worktree(&self, project: &str, worktree: &str) {
+        if let Some(p) = self.projects.get(project)
+            && let Some(w) = p.worktrees.iter().find(|w| w.key == worktree)
+        {
+            self.emit(Update::Worktree {
+                project: project.to_owned(),
+                worktree: Box::new(self.worktree_view(p, w)),
+            });
+        }
+    }
+
+    fn activity(
+        &self,
+        who: &str,
+        what: String,
+        project: Option<&str>,
+        worktree: Option<String>,
+        change: Option<u64>,
+    ) {
+        let a = Activity {
+            at: now(),
+            who: who.to_owned(),
+            what,
+            project: project
+                .and_then(|id| self.projects.get(id))
+                .map(|p| p.label.clone()),
+            worktree,
+            change,
+        };
+        log_activity(&self.home, &a);
+        self.emit(Update::Activity { activity: a });
+    }
+
+    /// The project, worktree and step a host name belongs to.
+    fn route_for(&self, host_name: &str) -> Option<(String, String, StepId)> {
+        let h = host_name
+            .split(':')
+            .next()?
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let rest = h.strip_suffix(".localhost")?;
+        let labels: Vec<&str> = rest.split('.').collect();
+        for p in self.projects.values() {
+            let Some((&last, before)) = labels.split_last() else {
+                continue;
+            };
+            if last != p.label {
+                continue;
+            }
+            let main_step = p.file.recipe.main_step()?.id.clone();
+            let main_wt = p.worktrees.iter().find(|w| w.main)?;
+            let by_label = |l: &str| p.worktrees.iter().find(|w| !w.main && w.label == l);
+            let step_named = |l: &str| {
+                p.file
+                    .recipe
+                    .step(&StepId::new(l))
+                    .filter(|s| s.kind == Kind::Service)
+                    .map(|s| s.id.clone())
+            };
+            return match before {
+                [] => Some((p.id.clone(), main_wt.key.clone(), main_step)),
+                [one] => {
+                    if let Some(w) = by_label(one) {
+                        Some((p.id.clone(), w.key.clone(), main_step))
+                    } else {
+                        step_named(one).map(|s| (p.id.clone(), main_wt.key.clone(), s))
+                    }
+                }
+                [step, wt] => {
+                    let w = by_label(wt)?;
+                    step_named(step).map(|s| (p.id.clone(), w.key.clone(), s))
+                }
+                _ => None,
+            };
+        }
+        None
+    }
+}
+
+enum NeedStatus {
+    Ready,
+    Pending,
+    Failed(StepId),
+    Off(Vec<StepId>),
+}
+
+fn problem_view(p: &portplane_core::Problem) -> ProblemView {
+    let code = serde_json::to_value(p)
+        .ok()
+        .and_then(|v| v.get("code").and_then(|c| c.as_str()).map(str::to_owned))
+        .unwrap_or_default();
+    ProblemView {
+        code,
+        message: p.message(),
+    }
+}
+
+/// A short description of what changed between two recipes.
+fn describe_change(before: &Recipe, after: &Recipe) -> String {
+    let ids = |r: &Recipe| {
+        r.steps
+            .iter()
+            .map(|s| s.id.clone())
+            .chain(r.actions.iter().map(|a| a.id.clone()))
+            .collect::<BTreeSet<_>>()
+    };
+    let (b, a) = (ids(before), ids(after));
+    let added: Vec<&str> = a.difference(&b).map(StepId::as_str).collect();
+    let removed: Vec<&str> = b.difference(&a).map(StepId::as_str).collect();
+    let mut changed: Vec<&str> = Vec::new();
+    for s in &after.steps {
+        if before.step(&s.id).is_some_and(|old| old != s) {
+            changed.push(s.id.as_str());
+        }
+    }
+    for x in &after.actions {
+        if before.action(&x.id).is_some_and(|old| old != x) {
+            changed.push(x.id.as_str());
+        }
+    }
+    let mut parts = Vec::new();
+    if !added.is_empty() {
+        parts.push(format!("added {}", added.join(", ")));
+    }
+    if !removed.is_empty() {
+        parts.push(format!("removed {}", removed.join(", ")));
+    }
+    if !changed.is_empty() {
+        parts.push(format!("changed {}", changed.join(", ")));
+    }
+    if parts.is_empty() {
+        let order_b: Vec<_> = before.steps.iter().map(|s| &s.id).collect();
+        let order_a: Vec<_> = after.steps.iter().map(|s| &s.id).collect();
+        if order_a != order_b {
+            return "reordered the steps".into();
+        }
+        return "no change".into();
+    }
+    parts.join("; ")
+}
+
+/// The fingerprint of a once-step's files: their sizes and contents, and the
+/// step itself, so changing the command runs it again.
+fn fingerprint(cwd: &Path, files: &[String], step: &Step) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for b in bytes {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    feed(
+        serde_json::to_string(&step.command)
+            .unwrap_or_default()
+            .as_bytes(),
+    );
+    for f in files {
+        feed(f.as_bytes());
+        match std::fs::read(cwd.join(f)) {
+            Ok(bytes) => feed(&bytes),
+            Err(_) => feed(b"<missing>"),
+        }
+    }
+    format!("{h:016x}")
+}
+
+/// Whether to run a step through `mise exec`, so it gets the tool versions the
+/// worktree asks for.
+fn uses_mise(root: &Path, cwd: &Path, env: &BTreeMap<String, String>) -> bool {
+    let has_config = |d: &Path| {
+        ["mise.toml", ".mise.toml", ".tool-versions"]
+            .iter()
+            .any(|f| d.join(f).is_file())
+    };
+    if !(has_config(root) || has_config(cwd)) {
+        return false;
+    }
+    env.get("PATH")
+        .is_some_and(|path| std::env::split_paths(path).any(|d| d.join("mise").is_file()))
+}
+
+fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describes_changes() {
+        let mut a = scan_like();
+        let b = a.clone();
+        a.steps[0].needs.clear();
+        assert_eq!(describe_change(&b, &a), "changed web");
+        let mut c = b.clone();
+        c.steps.pop();
+        assert_eq!(describe_change(&b, &c), "removed web");
+        assert_eq!(describe_change(&b, &b), "no change");
+    }
+
+    fn scan_like() -> Recipe {
+        serde_json::from_str(
+            r#"{"steps":[{"id":"web","command":{"type":"script","name":"dev"},"kind":"service","ready":{"type":"address"},"needs":["x"]}]}"#,
+        )
+        .unwrap()
+    }
+}

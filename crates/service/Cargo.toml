@@ -1,0 +1,34 @@
+[package]
+name = "portplane-service"
+description = "Portplane's background service: discovery, recipes, supervisor, actions and the API."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum = "0.8.9"
+dirs = "7.0.0"
+mime_guess = "2.0.5"
+portplane-core = { path = "../core" }
+rand = "0.10.5"
+rust-embed = "8.14.0"
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng = "0.10.0"
+sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
+tokio = { version = "1.55.0", features = ["full"] }
+tokio-stream = { version = "0.1.19", features = ["sync"] }
+tracing = "0.1.45"
+
+[lints]
+workspace = true
+
+[target."cfg(unix)".dependencies]
+nix = { version = "0.32.0", features = ["signal", "process", "fs"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+ureq = { version = "3.6.0", features = ["json"] }
