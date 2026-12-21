@@ -14,8 +14,8 @@ Open `https://redesign.shop.localhost` and the `redesign` branch of your shop st
 </div>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/worktrees-dark.png">
-  <img src="docs/images/worktrees-light.png" alt="A project's worktrees, each with its address; one is open with its steps and a passing test run">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/branch-dark.webp">
+  <img src="docs/images/branch-light.webp" alt="A list of branches, each with a small picture and a reason to look at it. One is open: how it looks on a desktop and on a phone, where it differs from main, its commits and its passing tests">
 </picture>
 
 > **Early development.** There are no packages to download yet: build it from source. It is developed on Linux. CI also runs the service and the CLI end to end on macOS, and their unit tests on Windows. Neither has daily use yet.
@@ -27,14 +27,15 @@ You and your coding agents work on several branches at once, each in its own git
 Treehost does that for every worktree, from one recipe per project:
 
 - **An address per worktree that starts it.** `https://shop.localhost` for the main checkout, `https://redesign.shop.localhost` and `https://api.redesign.shop.localhost` for a branch. Real HTTPS with Treehost's own local certificate authority. Opening an address that is off shows the steps coming up, then the app.
-- **A recipe you set with clicks, not YAML.** Treehost proposes it from your `package.json` workspaces, Compose files or an existing `dekit.yaml`, draws the start order, and lets you change each step: its folder, its command (picked from your scripts), what it waits for, when it counts as ready. Every change saves at once and can be undone.
-- **Tests and builds as buttons.** Each worktree shows the project's actions. An action can need services: end-to-end tests start the web app first and run against its address.
-- **Agents use it the way you do.** `treehost mcp` gives Claude Code, Codex, Cursor or any MCP client the same powers: `preview` returns a worktree's address (starting it if needed) instead of starting a second server, `run` runs its tests, `change_recipe` changes a recipe with a dry run. The Activity page shows what they did.
-- **Calm.** Little on screen until you ask: a dot for each worktree's state, its address, and the last lines of whatever failed.
+- **A picture of every branch.** Treehost lists the branches that changed since you looked, shows how each one looks on a desktop and on a phone, and says where it differs from main. It takes the pictures itself, with a browser you already have, and they stay on your computer.
+- **A recipe you set with clicks, not YAML.** Treehost proposes it from your `package.json` workspaces, Compose files or an existing `dekit.yaml`, and draws it. Press a step to change it: its folder, its command (picked from your scripts), what it waits for, when it counts as ready. Every change saves at once and can be undone.
+- **Tests and builds as buttons.** Each branch shows the project's checks and how the last run went. A check can need services: end-to-end tests start the web app first and run against its address.
+- **Agents use it the way you do.** `treehost mcp` gives Claude Code, Codex, Cursor or any MCP client the same powers: `preview` returns a worktree's address (starting it if needed) instead of starting a second server, `picture` shows an agent its own work, `run` runs its tests, `change_recipe` changes a recipe with a dry run. The Agents page shows what they did.
+- **Calm.** Little on screen until you ask, one thing to press, and a reason in words for everything that wants your attention.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/recipe-dark.png">
-  <img src="docs/images/recipe-light.png" alt="The recipe editor: the start order drawn on top, the steps, and the selected step's settings">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tree-dark.webp">
+  <img src="docs/images/tree-light.webp" alt="A project drawn as a tree: the main checkout is the trunk, and each branch is a limb with its commits and its picture at the end">
 </picture>
 
 ## Build from source

@@ -40,7 +40,7 @@ test("a branch: start, its steps, its checks, its output, stop", async ({ page }
   await page.goto(`${svc.url}/#/p/acme-shop/w/main`);
   await expect(page.getByRole("heading", { name: "Main checkout" })).toBeVisible({ timeout: 15_000 });
   await post("/projects/acme-shop/worktrees/main/start");
-  await expect(page.getByText(/^Running/).first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator(".branch-line")).toContainText("Running", { timeout: 30_000 });
   // The list has it among what runs, under its project's name.
   await expect(page.getByRole("navigation", { name: "Branches and projects" }).getByRole("link", { name: /acme-shop Main checkout/ })).toBeVisible();
   // The web app got the API's address.
@@ -102,7 +102,7 @@ test("a failure says which step, why, and what to press", async ({ page }) => {
   // Fixed: the same button starts it.
   write(`${svc.root}/worktrees/acme-redesign/apps/web/server.js`, `require("http").createServer((q, s) => s.end("ok")).listen(process.env.PORT, "127.0.0.1");\n`);
   await stage.getByRole("button", { name: "Try again" }).click();
-  await expect(page.getByText(/^Running/).first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator(".branch-line")).toContainText("Running", { timeout: 30_000 });
 });
 
 test("how it starts: the drawing follows the clicks, loops are refused, undo works", async ({ page }) => {

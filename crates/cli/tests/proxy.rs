@@ -235,7 +235,8 @@ fn addresses_that_always_work() {
         &["-H", "Accept: text/html"],
     );
     assert_eq!(r.status, 503);
-    assert!(r.body.contains("Starting redesign"), "{}", r.body);
+    assert!(r.body.contains(">Starting</h1>"), "{}", r.body);
+    assert!(r.body.contains("redesign.shop.localhost"), "{}", r.body);
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let s = curl(
