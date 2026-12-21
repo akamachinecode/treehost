@@ -552,44 +552,8 @@ async fn restart(
     body: Option<Json<StepsBody>>,
 ) -> Response {
     let b = body.map(|b| b.0).unwrap_or_default();
-    let who = who(&headers);
-    let active: Vec<StepId> = match worktree(&app, &p, &w).await {
-        Some(view) => view
-            .instances
-            .iter()
-            .filter(|(_, i)| i.state.is_active())
-            .map(|(k, _)| k.clone())
-            .collect(),
-        None => return error(StatusCode::NOT_FOUND, "not_found", "No such worktree"),
-    };
-    let targets = b.steps.clone().unwrap_or(active);
-    if let Err(r) = app
-        .sup
-        .stop_steps(&p, &w, Some(targets.clone()), &who)
-        .await
-    {
-        return refusal(r);
-    }
-    // Wait until they are down, then start them again.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        let Some(view) = worktree(&app, &p, &w).await else {
-            break;
-        };
-        if targets
-            .iter()
-            .all(|t| view.instances.get(t).is_none_or(|i| !i.state.is_active()))
-        {
-            break;
-        }
-    }
-    let targets = if targets.is_empty() {
-        None
-    } else {
-        Some(targets)
-    };
-    match app.sup.start_steps(&p, &w, targets, &who).await {
+    // Each step starts again once it has stopped; nothing waits here.
+    match app.sup.restart_steps(&p, &w, b.steps, &who(&headers)).await {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(r) => refusal(r),
     }

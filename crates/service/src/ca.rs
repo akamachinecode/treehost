@@ -3,8 +3,9 @@
 
 use crate::home::{Home, write_private};
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
-    Issuer, KeyPair, KeyUsagePurpose, SanType,
+    BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    NameConstraints, SanType,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
@@ -46,6 +47,14 @@ fn ca_params() -> CertificateParams {
         KeyUsagePurpose::CrlSign,
         KeyUsagePurpose::DigitalSignature,
     ];
+    // It can only ever vouch for localhost and its subdomains, even if its key leaks.
+    p.name_constraints = Some(NameConstraints {
+        permitted_subtrees: vec![
+            GeneralSubtree::DnsName("localhost".into()),
+            GeneralSubtree::IpAddress(CidrSubnet::V4([127, 0, 0, 0], [255, 0, 0, 0])),
+        ],
+        excluded_subtrees: vec![],
+    });
     p
 }
 
@@ -148,7 +157,12 @@ impl Resolver {
         let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key.serialize_der()));
         let signing = rustls::crypto::ring::sign::any_supported_type(&der).ok()?;
         let ck = Arc::new(CertifiedKey::new(vec![cert], signing));
-        self.cache.lock().ok()?.insert(host, ck.clone());
+        let mut cache = self.cache.lock().ok()?;
+        // Any page can ask for any *.localhost name: keep the cache small.
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(host, ck.clone());
         Some(ck)
     }
 }

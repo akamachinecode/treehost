@@ -91,6 +91,19 @@ pub fn terminate(pid: u32) {
     taskkill(pid, false);
 }
 
+/// Asks a process group to stop, and ends it after `grace` if it is still
+/// the same process by then (its start time tells a reused pid apart).
+pub fn terminate_then_kill(pid: u32, grace: std::time::Duration) {
+    let started = start_time(pid);
+    terminate(pid);
+    std::thread::spawn(move || {
+        std::thread::sleep(grace);
+        if started.is_some() && start_time(pid) == started {
+            kill(pid);
+        }
+    });
+}
+
 /// Ends a process group at once (SIGKILL on Unix).
 pub fn kill(pid: u32) {
     #[cfg(unix)]

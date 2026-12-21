@@ -259,8 +259,9 @@ async fn handle(shared: Arc<Shared>, req: Request<Incoming>, peer: SocketAddr) -
         return forward(&shared, req, port, peer).await;
     }
     let failed = matches!(route.state, State::Failed { .. } | State::Blocked { .. });
+    // Off, done, or on its way down: start it (a stopping app starts again once down).
     if !failed
-        && !route.state.is_active()
+        && !matches!(route.state, State::Waiting | State::Starting | State::Ready)
         && let Err(e) = shared
             .sup
             .start_steps(
@@ -529,6 +530,7 @@ fn page(status: StatusCode, host: &str, route: &Route, error: Option<&str>) -> R
     );
     let script = format!(
         r#"const S={status:?},T={start:?};
+let last=Date.now();
 const words={{off:"",waiting:"waiting",starting:"starting…",ready:"ready",done:"done",failed:"failed",blocked:"waiting for a step that failed",stopping:"stopping"}};
 async function tick(){{
   try{{
@@ -539,6 +541,7 @@ async function tick(){{
     document.getElementById("retry").hidden=!bad;
     const ex=document.getElementById("excerpt"); ex.hidden=!s.excerpt.length; ex.textContent=s.excerpt.join("\n");
     if(bad){{document.getElementById("title").textContent="It did not start"}}
+    if(s.state==="off"&&Date.now()-last>4000){{last=Date.now();fetch(T,{{method:"POST"}})}}
   }}catch(e){{}}
   setTimeout(tick,400);
 }}

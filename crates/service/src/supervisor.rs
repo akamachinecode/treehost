@@ -98,12 +98,19 @@ enum Cmd {
         reply: Reply<()>,
     },
     Signal {
-        keys: Vec<Key>,
+        keys: Vec<(Key, u64)>,
         kill: bool,
     },
     AnyActive {
-        keys: Vec<Key>,
+        keys: Vec<(Key, u64)>,
         reply: oneshot::Sender<bool>,
+    },
+    Restart {
+        project: String,
+        worktree: String,
+        targets: Option<Vec<StepId>>,
+        who: String,
+        reply: Reply<()>,
     },
     Run {
         project: String,
@@ -282,6 +289,24 @@ impl Handle {
         .await
     }
 
+    /// Restarts steps of a worktree (default: what runs), each once it has stopped.
+    pub async fn restart_steps(
+        &self,
+        project: &str,
+        worktree: &str,
+        targets: Option<Vec<StepId>>,
+        who: &str,
+    ) -> Result<(), Refusal> {
+        self.ask(|reply| Cmd::Restart {
+            project: project.into(),
+            worktree: worktree.into(),
+            targets,
+            who: who.into(),
+            reply,
+        })
+        .await
+    }
+
     /// Runs an action in a worktree, starting what it needs first.
     pub async fn run_action(
         &self,
@@ -430,6 +455,8 @@ struct Inst {
     external: bool,
     ready_task: Option<tokio::task::AbortHandle>,
     started_at: u64,
+    /// Start again once it has stopped: a restart, or a start asked for while it stopped.
+    then_start: bool,
 }
 
 impl Inst {
@@ -443,6 +470,7 @@ impl Inst {
             external: false,
             ready_task: None,
             started_at: 0,
+            then_start: false,
         }
     }
 }
@@ -517,16 +545,30 @@ impl Sup {
                 who,
                 reply,
             } => {
-                let r = self.stop(&project, &worktree, targets, &who);
+                let r = self.stop(&project, &worktree, targets, &who, false);
+                let _ = reply.send(r);
+            }
+            Cmd::Restart {
+                project,
+                worktree,
+                targets,
+                who,
+                reply,
+            } => {
+                let r = self.restart(&project, &worktree, targets, &who);
                 let _ = reply.send(r);
             }
             Cmd::Signal { keys, kill } => self.signal(&keys, kill),
             Cmd::AnyActive { keys, reply } => {
-                let active = keys.iter().any(|k| {
-                    self.instances.get(k).is_some_and(|i| i.state.is_active())
-                        || self.runs.get(k).is_some_and(|r| {
-                            matches!(r.record.status, RunStatus::Running | RunStatus::Waiting)
-                        })
+                // Only the launches the stop was for: a new launch is not its business.
+                let active = keys.iter().any(|(k, g)| {
+                    self.instances
+                        .get(k)
+                        .is_some_and(|i| i.generation == *g && i.state.is_active() && !i.then_start)
+                        || self
+                            .instances
+                            .get(k)
+                            .is_some_and(|i| i.generation == *g && i.state == State::Stopping)
                 });
                 let _ = reply.send(active);
             }
@@ -648,10 +690,11 @@ impl Sup {
                     .get(&key)
                     .is_some_and(|i| i.generation == generation && i.state == State::Starting)
                 {
-                    self.apply(&key, &Event::TimedOut { seconds });
+                    // Take the pid first: failing clears it.
                     if let Some(pid) = self.instances.get(&key).and_then(|i| i.pid) {
                         procs::kill(pid);
                     }
+                    self.apply(&key, &Event::TimedOut { seconds });
                     self.advance();
                 }
             }
@@ -777,7 +820,10 @@ impl Sup {
                 .iter()
                 .map(|id| self.projects[id].name.clone())
                 .collect();
-            for (id, l) in ids.iter().zip(unique_labels(&names)) {
+            // "portplane.localhost" is Portplane's own address.
+            let mut all = vec!["portplane".to_owned()];
+            all.extend(names);
+            for (id, l) in ids.iter().zip(unique_labels(&all).into_iter().skip(1)) {
                 if let Some(p) = self.projects.get_mut(id) {
                     p.label = l;
                 }
@@ -796,7 +842,11 @@ impl Sup {
             .filter(|k| k.0 == id)
             .cloned()
             .collect();
-        self.signal(&keys, false);
+        self.stop_now(&keys);
+        let runs: Vec<Key> = self.runs.keys().filter(|k| k.0 == id).cloned().collect();
+        for k in runs {
+            self.cancel_run(&k);
+        }
         self.instances.retain(|k, _| k.0 != id);
         self.runs.retain(|k, _| k.0 != id);
         self.projects.remove(id);
@@ -808,7 +858,11 @@ impl Sup {
             return false;
         };
         let infos = git::worktrees(&p.common);
-        let mut names: Vec<String> = vec!["main".to_owned()];
+        // A worktree's label must not be a step's name ("api.shop.localhost"
+        // is the main checkout's API), nor "portplane".
+        let mut names: Vec<String> = vec!["main".to_owned(), "portplane".to_owned()];
+        names.extend(p.file.recipe.steps.iter().map(|s| s.id.as_str().to_owned()));
+        let reserved = names.len();
         for i in infos.iter().filter(|i| !i.main) {
             let fallback = i
                 .path
@@ -818,7 +872,7 @@ impl Sup {
             names.push(i.branch.clone().unwrap_or(fallback));
         }
         let labels = unique_labels(&names);
-        let mut labels_iter = labels.into_iter().skip(1);
+        let mut labels_iter = labels.into_iter().skip(reserved);
         let new: Vec<Wt> = infos
             .iter()
             .map(|i| {
@@ -834,7 +888,7 @@ impl Sup {
                     .worktrees
                     .iter()
                     .find(|w| w.key == key)
-                    .map_or(0, |w| w.last_active);
+                    .map_or_else(now, |w| w.last_active);
                 Wt {
                     key,
                     label,
@@ -870,7 +924,16 @@ impl Sup {
                 .filter(|k| k.0 == pid && k.1 == w)
                 .cloned()
                 .collect();
-            self.signal(&keys, true);
+            self.stop_now(&keys);
+            let runs: Vec<Key> = self
+                .runs
+                .keys()
+                .filter(|k| k.0 == pid && k.1 == w)
+                .cloned()
+                .collect();
+            for k in runs {
+                self.cancel_run(&k);
+            }
             self.instances.retain(|k, _| !(k.0 == pid && k.1 == w));
             self.runs.retain(|k, _| !(k.0 == pid && k.1 == w));
         }
@@ -881,6 +944,25 @@ impl Sup {
     }
 
     fn tick(&mut self) {
+        // A shared or outside service that stopped answering is off here too.
+        let gone: Vec<Key> = self
+            .instances
+            .iter()
+            .filter(|(_, i)| {
+                i.external
+                    && i.state == State::Ready
+                    && i.port.is_some_and(|p| !procs::port_in_use(p))
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in gone {
+            if let Some(i) = self.instances.get_mut(&k) {
+                i.state = State::Off;
+                i.external = false;
+                i.since = now();
+            }
+            self.emit_worktree(&k.0, &k.1);
+        }
         let ids: Vec<String> = self.projects.keys().cloned().collect();
         for id in ids {
             self.refresh_worktrees(&id, true);
@@ -919,7 +1001,7 @@ impl Sup {
             }
         }
         for (p, w) in idle {
-            let _ = self.stop(&p, &w, None, "idle");
+            let _ = self.stop(&p, &w, None, "idle", false);
         }
     }
 
@@ -992,6 +1074,10 @@ impl Sup {
             let key = (pid.clone(), wkey.clone(), id.clone());
             let step = recipe.step(&id).expect("planned steps exist");
             let inst = self.instances.entry(key.clone()).or_insert_with(Inst::new);
+            if inst.state == State::Stopping {
+                inst.then_start = true;
+                continue;
+            }
             let rerun = match &inst.state {
                 State::Done => fresh && step.kind == Kind::Once,
                 State::Off | State::Failed { .. } | State::Blocked { .. } => true,
@@ -1029,12 +1115,36 @@ impl Sup {
         Ok(())
     }
 
+    fn restart(
+        &mut self,
+        project: &str,
+        worktree: &str,
+        targets: Option<Vec<StepId>>,
+        who: &str,
+    ) -> Result<(), Refusal> {
+        let (pid, wkey) = self.find_wt(project, worktree)?;
+        let targets = match targets {
+            Some(t) if !t.is_empty() => t,
+            _ => self
+                .instances
+                .iter()
+                .filter(|(k, i)| k.0 == pid && k.1 == wkey && i.state.is_active())
+                .map(|(k, _)| k.2.clone())
+                .collect(),
+        };
+        if targets.is_empty() {
+            return self.start(&pid, &wkey, None, who);
+        }
+        self.stop(&pid, &wkey, Some(targets), who, true)
+    }
+
     fn stop(
         &mut self,
         project: &str,
         worktree: &str,
         targets: Option<Vec<StepId>>,
         who: &str,
+        then_start: bool,
     ) -> Result<(), Refusal> {
         let (pid, wkey) = self.find_wt(project, worktree)?;
         let recipe = self.projects[&pid].file.recipe.clone();
@@ -1059,14 +1169,20 @@ impl Sup {
             }
             _ => active,
         };
-        // Runs of the worktree stop with it.
-        if targets.is_none() {
-            let runs: Vec<Key> = self
-                .runs
-                .keys()
-                .filter(|k| k.0 == pid && k.1 == wkey)
-                .cloned()
-                .collect();
+        // Runs of the worktree stop with it, and so do runs that need a stopped step.
+        let runs: Vec<Key> = self
+            .runs
+            .keys()
+            .filter(|k| k.0 == pid && k.1 == wkey)
+            .filter(|k| {
+                targets.is_none()
+                    || recipe
+                        .action(&k.2)
+                        .is_some_and(|a| a.needs.iter().any(|n| chosen.contains(n)))
+            })
+            .cloned()
+            .collect();
+        if !then_start {
             for k in runs {
                 self.cancel_run(&k);
             }
@@ -1077,20 +1193,34 @@ impl Sup {
             let st = self.instances.get(&key).map(|i| i.state.clone());
             if matches!(st, Some(State::Waiting) | Some(State::Blocked { .. })) {
                 self.apply(&key, &Event::Stop);
+                if then_start {
+                    self.apply(&key, &Event::Start);
+                }
+            } else if then_start && let Some(i) = self.instances.get_mut(&key) {
+                i.then_start = true;
             }
         }
+        if then_start {
+            self.advance();
+        }
         let columns = order::stop_order(&recipe, &chosen).unwrap_or_else(|_| vec![chosen.clone()]);
-        let columns: Vec<Vec<Key>> = columns
+        let columns: Vec<Vec<(Key, u64)>> = columns
             .into_iter()
             .map(|c| {
                 c.into_iter()
-                    .map(|s| (pid.clone(), wkey.clone(), s))
+                    .map(|s| {
+                        let key = (pid.clone(), wkey.clone(), s);
+                        let g = self.instances.get(&key).map_or(0, |i| i.generation);
+                        (key, g)
+                    })
                     .collect()
             })
             .collect();
         if who != "you" && !chosen.is_empty() {
             let label = self.wt(&pid, &wkey).map(|w| w.label.clone());
-            let what = if who == "idle" {
+            let what = if then_start {
+                "restarted the worktree".to_owned()
+            } else if who == "idle" {
                 "stopped after being idle".to_owned()
             } else {
                 "stopped the worktree".to_owned()
@@ -1134,9 +1264,17 @@ impl Sup {
         Ok(())
     }
 
-    /// Sends the stop signal to instances (and runs) and moves them on.
-    fn signal(&mut self, keys: &[Key], kill: bool) {
-        for key in keys {
+    /// Sends the stop signal to the launches named by their generation, and
+    /// moves them on. A key launched again since is left alone.
+    fn signal(&mut self, keys: &[(Key, u64)], kill: bool) {
+        for (key, generation) in keys {
+            if self
+                .instances
+                .get(key)
+                .is_some_and(|i| i.generation != *generation)
+            {
+                continue;
+            }
             if let Some(inst) = self.instances.get(key) {
                 match (&inst.state, inst.pid) {
                     (State::Starting | State::Ready, Some(pid)) => {
@@ -1167,8 +1305,31 @@ impl Sup {
                     _ => {}
                 }
             }
-            if self.runs.contains_key(key) {
-                self.cancel_run(key);
+        }
+    }
+
+    /// Stops instances at once, outside a stop's order: their worktree or
+    /// project is gone, or their step left the recipe. A process that
+    /// ignores SIGTERM is killed after the grace time.
+    fn stop_now(&mut self, keys: &[Key]) {
+        for key in keys {
+            let Some(inst) = self.instances.get(key) else {
+                continue;
+            };
+            if let (true, Some(pid)) = (inst.state.is_active(), inst.pid) {
+                procs::terminate_then_kill(pid, STOP_GRACE);
+            }
+            match inst.state {
+                State::Starting | State::Ready | State::Waiting | State::Blocked { .. } => {
+                    self.apply(key, &Event::Stop);
+                }
+                _ => {}
+            }
+            if let Some(i) = self.instances.get_mut(key) {
+                i.then_start = false;
+                if i.pid.is_none() {
+                    i.state = State::Off;
+                }
             }
         }
     }
@@ -1269,7 +1430,16 @@ impl Sup {
                         );
                         moved = true;
                     }
-                    NeedStatus::Off(_) | NeedStatus::Pending => {}
+                    NeedStatus::Off(needs) => {
+                        // A need was stopped meanwhile: start it again for the run.
+                        for n in needs {
+                            let k = (key.0.clone(), key.1.clone(), n);
+                            self.instances.entry(k.clone()).or_insert_with(Inst::new);
+                            self.apply(&k, &Event::Start);
+                        }
+                        moved = true;
+                    }
+                    NeedStatus::Pending => {}
                 }
             }
             if !moved {
@@ -1415,14 +1585,29 @@ impl Sup {
         let port = match (step.kind, wanted) {
             (Kind::Once, _) => None,
             (Kind::Service, Port::Fixed(port)) => {
-                // Another step of ours on this port is a clash, not a shared service.
-                let clash = self.instances.iter().find(|(k, i)| {
-                    k.0 == key.0 && k.2 != key.2 && i.state.is_active() && i.port == Some(port)
-                });
-                if let Some((k, _)) = clash {
-                    let msg = format!("Port {port} is in use by {}", k.2);
-                    self.apply(key, &Event::SpawnFailed(msg));
-                    return;
+                // Another of our instances on this port: the same database step of
+                // another worktree is shared (a TCP service any worktree can use);
+                // anything else would route this worktree to another one's server.
+                let owner = self
+                    .instances
+                    .iter()
+                    .find(|(k, i)| {
+                        *k != key && i.state.is_active() && !i.external && i.port == Some(port)
+                    })
+                    .map(|(k, _)| k.clone());
+                if let Some(k) = owner {
+                    let shared = k.0 == key.0 && k.2 == key.2 && step.ready == Ready::Port;
+                    if !shared {
+                        let where_ = self
+                            .wt(&k.0, &k.1)
+                            .map_or_else(String::new, |w| format!(" in {}", w.label));
+                        let msg = format!(
+                            "Port {port} is busy with {}{where_}: stop it there first",
+                            k.2
+                        );
+                        self.apply(key, &Event::SpawnFailed(msg));
+                        return;
+                    }
                 }
                 if procs::port_in_use(port) {
                     // Already answering: a shared database, or one started by hand.
@@ -1615,6 +1800,21 @@ impl Sup {
                 .insert(format!("{}/{}", key.1, key.2), fp);
             p.file.save(&self.home, &key.0);
         }
+        // A restart, or a start asked for while it was stopping: start it now,
+        // as a new launch, so the stop that ended the old one leaves it alone.
+        let restart = self
+            .instances
+            .get(&key)
+            .is_some_and(|i| i.then_start && i.state == State::Off);
+        if restart {
+            self.generation += 1;
+            let g = self.generation;
+            if let Some(i) = self.instances.get_mut(&key) {
+                i.then_start = false;
+                i.generation = g;
+            }
+            self.apply(&key, &Event::Start);
+        }
         self.advance();
     }
 
@@ -1641,6 +1841,10 @@ impl Sup {
         {
             return Ok(()); // Joins the run already going.
         }
+        // Start what it needs first, so a refusal leaves no run behind.
+        if !a.needs.is_empty() {
+            self.start(&pid, &wkey, Some(a.needs.clone()), "you")?;
+        }
         self.runs.insert(
             key.clone(),
             Run {
@@ -1658,9 +1862,6 @@ impl Sup {
                 generation: 0,
             },
         );
-        if !a.needs.is_empty() {
-            self.start(&pid, &wkey, Some(a.needs.clone()), "you")?;
-        }
         if who != "you" {
             let label = self.wt(&pid, &wkey).map(|w| w.label.clone());
             self.activity(who, format!("ran {action}"), Some(&pid), label, None);
@@ -1775,7 +1976,7 @@ impl Sup {
             return;
         }
         if let Some(pid) = r.pid {
-            procs::terminate(pid);
+            procs::terminate_then_kill(pid, STOP_GRACE);
         }
         self.finish_run(key, RunStatus::Cancelled, None, Some("Stopped".into()));
     }
@@ -1886,7 +2087,7 @@ impl Sup {
             .filter(|k| k.0 == pid && recipe.step(&k.2).is_none())
             .cloned()
             .collect();
-        self.signal(&gone, false);
+        self.stop_now(&gone);
         for k in gone {
             if self.instances.get(&k).is_some_and(|i| !i.state.is_active()) {
                 self.instances.remove(&k);
@@ -1955,6 +2156,14 @@ impl Sup {
             inst.generation = generation;
             inst.started_at = r.started_at;
             tracing::info!(step = %key.2, pid = r.pid, "adopted");
+            // Its idle time starts again from now, not from the service's start.
+            if let Some(w) = self
+                .projects
+                .get_mut(&r.project)
+                .and_then(|p| p.worktrees.iter_mut().find(|w| w.key == r.worktree))
+            {
+                w.last_active = now();
+            }
             let log = self.home.log(&key.0, &key.1, key.2.as_str());
             let ready = if step.ready == Ready::Finished {
                 Ready::Port

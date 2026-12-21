@@ -84,36 +84,32 @@ pub fn trust(ca: &Path, exe: &Path) -> Report {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        // One privileged script: the system store, and the port capability.
+        // One privileged script: the system store, then the port capability.
+        // The paths come in as arguments ($1, $2), never inside the script.
         let (dir, update) = if Path::new("/etc/pki/ca-trust/source/anchors").is_dir() {
             (
                 "/etc/pki/ca-trust/source/anchors",
                 format!(
-                    "cp '{}' /etc/pki/ca-trust/source/anchors/{STORE_NAME}.pem && update-ca-trust",
-                    ca.display()
+                    "cp \"$1\" /etc/pki/ca-trust/source/anchors/{STORE_NAME}.pem && update-ca-trust"
                 ),
             )
         } else if Path::new("/usr/local/share/ca-certificates").is_dir() {
             (
                 "/usr/local/share/ca-certificates",
                 format!(
-                    "cp '{}' /usr/local/share/ca-certificates/{STORE_NAME}.crt && update-ca-certificates",
-                    ca.display()
+                    "cp \"$1\" /usr/local/share/ca-certificates/{STORE_NAME}.crt && update-ca-certificates"
                 ),
             )
         } else {
             (
                 "/etc/ca-certificates/trust-source/anchors",
                 format!(
-                    "cp '{}' /etc/ca-certificates/trust-source/anchors/{STORE_NAME}.crt && trust extract-compat",
-                    ca.display()
+                    "cp \"$1\" /etc/ca-certificates/trust-source/anchors/{STORE_NAME}.crt && trust extract-compat"
                 ),
             )
         };
-        let script = format!(
-            "set -e; {update}; setcap cap_net_bind_service=+ep '{}' || true",
-            exe.display()
-        );
+        let script =
+            format!("{update} || exit 10; setcap cap_net_bind_service=+ep \"$2\" || exit 11");
         let elevate = if std::env::var_os("DISPLAY").is_some()
             || std::env::var_os("WAYLAND_DISPLAY").is_some()
         {
@@ -121,11 +117,23 @@ pub fn trust(ca: &Path, exe: &Path) -> Report {
         } else {
             "sudo"
         };
-        match Command::new(elevate).args(["sh", "-c", &script]).status() {
-            Ok(s) if s.success() => {
+        let status = Command::new(elevate)
+            .args(["sh", "-c", &script, "sh"])
+            .arg(ca)
+            .arg(exe)
+            .status();
+        match status.map(|s| s.code()) {
+            Ok(Some(0)) => {
                 r.done.push(format!("Trusted in the system store ({dir})"));
                 r.done.push("Allowed Portplane to serve port 443".into());
             }
+            Ok(Some(11)) => {
+                r.done.push(format!("Trusted in the system store ({dir})"));
+                r.problems.push("Could not let Portplane serve port 443 (setcap failed); addresses keep a port number".into());
+            }
+            Ok(Some(10)) => r
+                .problems
+                .push("Could not add the certificate to the system store".into()),
             Ok(_) => r
                 .problems
                 .push("The system store was not changed: the password was not given".into()),
