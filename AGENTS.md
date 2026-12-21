@@ -15,7 +15,7 @@ Read `docs/field-notes.md` and the ADRs before changing architecture. New decisi
 - `crates/cli`: the `treehost` binary: the CLI, `treehost service`, `treehost mcp`, `install`, `trust`. End-to-end tests in `crates/cli/tests/` drive the real binary.
 - `app/`: the Tauri window and tray, a client of the service. Outside the default workspace members: it needs the system web view's development files.
 - `ui/`: the React + Vite UI the service embeds from `ui/dist` (`pnpm -C ui build|test|typecheck|e2e`). Playwright tests in `ui/e2e/` run against the real service.
-- `mise run test|lint|e2e|build|app:build|app:bundle`. CI (`.github/workflows/ci.yml`) runs the same commands on Linux, macOS and Windows.
+- `mise run test|lint|e2e|build|app:build|app:bundle`. CI (`.github/workflows/ci.yml`) runs them on Linux, macOS and Windows; the end-to-end tests of the binary need Unix, and Playwright runs on Linux only.
 - Environment: `TREEHOST_HOME` points the service and the CLI at another data folder; tests and development use it, so they never touch the installed one. `TREEHOST_LOGIN_SHELL=0` skips reading the login shell, and `TREEHOST_IDLE_SECONDS` shortens the idle time.
 
 ## Rules
