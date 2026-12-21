@@ -228,6 +228,7 @@ async fn info(AxState(app): AxState<App>) -> Json<serde_json::Value> {
         "version": crate::VERSION,
         "pid": std::process::id(),
         "home": app.home.root(),
+        "exe": std::env::current_exe().ok(),
         "port": app.port,
     }))
 }

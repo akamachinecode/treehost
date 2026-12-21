@@ -346,7 +346,25 @@ impl Handle {
     }
 
     /// Saves new settings and looks for repositories again.
-    pub async fn set_settings(&self, settings: Settings) -> Result<(), Refusal> {
+    /// Folders may start with `~`; each must exist.
+    pub async fn set_settings(&self, mut settings: Settings) -> Result<(), Refusal> {
+        let mut folders = Vec::new();
+        for f in &settings.folders {
+            let text = f.to_string_lossy();
+            let expanded = match (text.strip_prefix("~"), dirs::home_dir()) {
+                (Some(rest), Some(home)) => home.join(rest.trim_start_matches(['/', '\\'])),
+                _ => f.clone(),
+            };
+            let real = expanded
+                .canonicalize()
+                .ok()
+                .filter(|p| p.is_dir())
+                .ok_or_else(|| Refusal::invalid(format!("{} is not a folder", f.display())))?;
+            if !folders.contains(&real) {
+                folders.push(real);
+            }
+        }
+        settings.folders = folders;
         self.ask(|reply| Cmd::SetSettings { settings, reply }).await
     }
 
