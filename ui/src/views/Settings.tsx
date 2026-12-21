@@ -95,17 +95,25 @@ export function SettingsPage() {
           </div>
           <input type="checkbox" aria-label="Serve .localhost addresses" checked={s.proxy} onChange={(e) => void save({ ...s, proxy: e.target.checked })} />
         </div>
-        {proxy.ca_file && !proxy.trusted ? (
+        {proxy.ca_file && (!proxy.trusted || proxy.problem) ? (
           <div className="setting">
             <div>
-              <div>Trust Portplane’s certificate</div>
-              <div className="help">Run this once in a terminal; it asks for your password.</div>
-              <pre className="code" style={{ marginTop: 8 }}>
-                portplane trust
-              </pre>
+              <div>Trust Portplane’s certificates</div>
+              <div className="help">
+                So browsers open the addresses without a warning{navigator.userAgent.includes("Linux") ? ", and so they need no port number" : ""}. Your system asks for
+                your password once. From a terminal: <span className="mono">portplane trust</span>
+              </div>
             </div>
-            <button className="btn small" onClick={() => void navigator.clipboard.writeText("portplane trust").then(() => toast("Copied"))}>
-              Copy
+            <button
+              className="btn primary"
+              onClick={() =>
+                void attempt(async () => {
+                  const r = await api.trust();
+                  toast(r.problems.length ? r.problems[0] : "Done. Restart your browser if it still warns.");
+                })
+              }
+            >
+              Trust
             </button>
           </div>
         ) : null}

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api/client";
+import { useStore } from "../api/store";
 import type { InstanceView, ProjectView, RunRecord, WorktreeView } from "../api/types";
 import { href } from "../App";
 import { Icon } from "../components/Icon";
@@ -12,6 +13,7 @@ export function Worktrees({ project }: { project: ProjectView }) {
   const [open, setOpen] = useState<string | null>(() => project.worktrees.find((w) => w.summary === "failed")?.key ?? null);
   const [output, setOutput] = useState<OutputTarget | null>(null);
   const main = mainStep(project.recipe);
+  const proxied = useStore().snapshot?.proxy.running ?? false;
 
   if (!main) {
     return (
@@ -42,6 +44,7 @@ export function Worktrees({ project }: { project: ProjectView }) {
             open={open === w.key}
             onToggle={() => setOpen(open === w.key ? null : w.key)}
             onOutput={setOutput}
+            proxied={proxied}
           />
         ))}
       </div>
@@ -57,7 +60,9 @@ function WorktreeRow({
   open,
   onToggle,
   onOutput,
+  proxied,
 }: {
+  proxied: boolean;
   project: ProjectView;
   w: WorktreeView;
   open: boolean;
@@ -77,7 +82,8 @@ function WorktreeRow({
   const pm = project.package_manager ?? "npm";
   const openAddress = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (w.summary === "running") return; // the link opens it
+    // Running, or behind the proxy (which starts it and shows its progress): the link opens it.
+    if (w.summary === "running" || proxied) return;
     e.preventDefault();
     const tab = window.open("about:blank", "_blank");
     void attempt(async () => {

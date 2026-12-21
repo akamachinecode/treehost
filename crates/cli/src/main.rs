@@ -115,6 +115,8 @@ enum Cmd {
     },
     /// Serve the Model Context Protocol over stdio, for coding agents.
     Mcp,
+    /// Trust Portplane's certificates (and, on Linux, let it serve port 443). Asks for your password once.
+    Trust,
     /// Start the service at login, and now.
     Install,
     /// Stop starting the service at login.
@@ -176,6 +178,25 @@ fn run(cli: Cli, home: Home) -> Result<ExitCode, String> {
     match cli.cmd {
         Cmd::Service { port } => service(home, port),
         Cmd::Mcp => mcp::serve(home),
+        Cmd::Trust => {
+            let ca = portplane_service::ca::Ca::load_or_create(&home)?;
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let report = portplane_service::trust::trust(&ca.cert_path, &exe);
+            for d in &report.done {
+                println!("✓ {d}");
+            }
+            for p in &report.problems {
+                println!("✗ {p}");
+            }
+            if report.problems.is_empty() {
+                println!("Restart the service to use port 443: portplane install");
+            }
+            Ok(if report.problems.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
         Cmd::Install => install::install(&home).map(|()| ExitCode::SUCCESS),
         Cmd::Uninstall => install::uninstall().map(|()| ExitCode::SUCCESS),
         Cmd::Folders { what } => {
@@ -339,6 +360,11 @@ fn service(home: Home, port: Option<u16>) -> Result<ExitCode, String> {
         let settings = Settings::load(&home);
         let port = port.unwrap_or(settings.api_port);
         let sup = portplane_service::supervisor::Handle::start(home.clone(), settings).await;
+        tokio::spawn(portplane_service::proxy::run(
+            home.clone(),
+            sup.clone(),
+            port,
+        ));
         tokio::select! {
             r = portplane_service::api::serve(home.clone(), sup, port) => r.map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AddrInUse {

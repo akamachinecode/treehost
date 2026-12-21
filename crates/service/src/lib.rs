@@ -3,16 +3,19 @@
 //! the API that the window, the CLI and agents use.
 
 pub mod api;
+pub mod ca;
 pub mod git;
 pub mod home;
 pub mod logs;
 pub mod procs;
+pub mod proxy;
 pub mod ready;
 pub mod scan;
 pub mod settings;
 pub mod shellenv;
 pub mod store;
 pub mod supervisor;
+pub mod trust;
 pub mod view;
 
 /// This build's version.

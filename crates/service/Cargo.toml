@@ -10,16 +10,24 @@ publish.workspace = true
 
 [dependencies]
 axum = "0.8.9"
+bytes = "1.12.2"
 dirs = "7.0.0"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["server", "client", "http1", "http2"] }
+hyper-util = { version = "0.1.22", features = ["tokio", "server-auto", "client-legacy", "http1", "http2"] }
 mime_guess = "2.0.5"
 portplane-core = { path = "../core" }
 rand = "0.10.5"
+rcgen = "0.14.12"
 rust-embed = "8.14.0"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng = "0.10.0"
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
+time = "0.3.55"
 tokio = { version = "1.55.0", features = ["full"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 tokio-stream = { version = "0.1.19", features = ["sync"] }
 tracing = "0.1.45"
 
@@ -30,5 +38,6 @@ workspace = true
 nix = { version = "0.32.0", features = ["signal", "process", "fs"] }
 
 [dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tempfile = "3.27.0"
 ureq = { version = "3.6.0", features = ["json"] }

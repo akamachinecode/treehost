@@ -57,6 +57,7 @@ export const api = {
   activity: (limit = 100) => call<Activity[]>("GET", `/api/activity?limit=${limit}`),
   settings: (s: Settings) => call<void>("PUT", "/api/settings", s),
   rescan: () => call<void>("POST", "/api/rescan"),
+  trust: () => call<{ done: string[]; problems: string[] }>("POST", "/api/proxy/trust"),
   setRecipe: (p: string, recipe: Recipe, dryRun = false) =>
     call<RecipeOutcome>("PUT", `/api/projects/${encodeURIComponent(p)}/recipe`, { recipe, dry_run: dryRun }),
   undo: (p: string, change?: number) =>

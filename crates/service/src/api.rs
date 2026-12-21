@@ -85,6 +85,7 @@ fn router(app: App) -> Router {
         .route("/settings", get(get_settings).put(put_settings))
         .route("/activity", get(activity))
         .route("/rescan", post(rescan))
+        .route("/proxy/trust", post(trust))
         .route("/projects/{p}/recipe", get(get_recipe).put(put_recipe))
         .route("/projects/{p}/recipe/undo", post(undo))
         .route("/projects/{p}/proposal", get(proposal))
@@ -295,6 +296,22 @@ async fn activity(AxState(app): AxState<App>, Query(q): Query<Limit>) -> Respons
             .await
             .unwrap_or_default();
     Json(list).into_response()
+}
+
+/// Runs the trust steps; the system asks for the password in its own dialog.
+async fn trust(AxState(app): AxState<App>) -> Response {
+    let home = app.home.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        let ca = crate::ca::Ca::load_or_create(&home)?;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        Ok::<_, String>(crate::trust::trust(&ca.cert_path, &exe))
+    })
+    .await;
+    match report {
+        Ok(Ok(r)) => Json(r).into_response(),
+        Ok(Err(e)) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &e),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &e.to_string()),
+    }
 }
 
 async fn rescan(AxState(app): AxState<App>) -> StatusCode {
