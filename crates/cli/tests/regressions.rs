@@ -4,7 +4,7 @@
 #![cfg(unix)]
 
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -89,6 +89,19 @@ impl Service {
         r.body_mut().read_json().ok()
     }
 
+    /// Asks for the state unless it is the one with this tag: the status, and
+    /// the tag of what there is now.
+    fn state_since(&self, tag: &str) -> (u16, String) {
+        let r = agent()
+            .get(&format!("http://127.0.0.1:{}/api/state", self.port))
+            .header("X-Treehost-Token", &self.token)
+            .header("If-None-Match", tag)
+            .call()
+            .unwrap();
+        let tag = r.headers()["etag"].to_str().unwrap().to_owned();
+        (r.status().as_u16(), tag)
+    }
+
     fn send(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
         let url = format!("http://127.0.0.1:{}{path}", self.port);
         let req = if method == "PUT" {
@@ -149,13 +162,8 @@ fn port_answers(port: u64) -> bool {
     std::net::TcpStream::connect(("127.0.0.1", port as u16)).is_ok()
 }
 
-#[test]
-fn review_regressions() {
-    if Command::new("node").arg("--version").output().is_err() {
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+/// A home whose settings name a folder with one repository, `shop`.
+fn shop(root: &Path) -> (PathBuf, PathBuf) {
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let repo = root.join("projects/shop");
@@ -170,6 +178,53 @@ fn review_regressions() {
             .to_string(),
     )
     .unwrap();
+    (home, repo)
+}
+
+/// The service reads little while nothing moves, and that must not make it
+/// slow to see a new worktree or another branch.
+#[test]
+fn quiet_until_something_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (home, repo) = shop(&root);
+    let svc = Service::start(&home);
+    svc.wait("the facts of git", 15, |s| {
+        wt(s, "main")["work"]["commit"].is_string()
+    });
+    // Past the time it keeps looking after a change.
+    std::thread::sleep(Duration::from_secs(12));
+    let (status, tag) = svc.state_since("");
+    assert_eq!(status, 200);
+    assert_eq!(svc.state_since(&tag), (304, tag.clone()));
+
+    let path = root.join("elsewhere");
+    git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "one", path.to_str().unwrap()],
+    );
+    svc.wait("the new worktree", 6, |s| wt(s, "one")["key"].is_string());
+    let (status, tag) = svc.state_since(&tag);
+    assert_eq!(status, 200);
+
+    std::thread::sleep(Duration::from_secs(12));
+    git(&path, &["switch", "-q", "-c", "two"]);
+    svc.wait("its other branch", 6, |s| wt(s, "two")["key"].is_string());
+    assert_eq!(svc.state_since(&tag).0, 200);
+
+    std::thread::sleep(Duration::from_secs(12));
+    std::fs::remove_dir_all(&path).unwrap();
+    svc.wait("the worktree to go", 6, |s| wt(s, "two").is_null());
+}
+
+#[test]
+fn review_regressions() {
+    if Command::new("node").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (home, repo) = shop(&root);
     let svc = Service::start(&home);
     let project = svc.wait("the project", 15, |s| s["projects"][0]["id"].is_string())["projects"]
         [0]["id"]

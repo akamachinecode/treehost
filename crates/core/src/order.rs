@@ -152,9 +152,10 @@ fn layer(recipe: &Recipe, ids: &[StepId]) -> Result<Columns, Cycle> {
     }
     let set: BTreeSet<&StepId> = ids.iter().collect();
     let mut level: BTreeMap<&StepId, usize> = BTreeMap::new();
-    // Without loops, repeating the pass as many times as there are steps
-    // settles every level.
+    // Without loops, every level settles in as many passes as there are steps
+    // at most, and in one or two when the recipe lists them in order.
     for _ in 0..=ids.len() {
+        let mut moved = false;
         for id in ids {
             let Some(step) = recipe.step(id) else {
                 continue;
@@ -166,7 +167,10 @@ fn layer(recipe: &Recipe, ids: &[StepId]) -> Result<Columns, Cycle> {
                 .map(|n| level.get(n).copied().unwrap_or(0) + 1)
                 .max()
                 .unwrap_or(0);
-            level.insert(id, l);
+            moved |= level.insert(id, l) != Some(l);
+        }
+        if !moved {
+            break;
         }
     }
     let depth = level.values().copied().max().map_or(0, |m| m + 1);

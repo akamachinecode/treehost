@@ -73,11 +73,17 @@ pub async fn run(home: Home, sup: Handle, api_port: u16) {
             return;
         }
     };
-    let mut running: Option<(u16, u16, Vec<JoinHandle<()>>)> = None; // (wanted, actual, tasks)
+    let mut running: Option<(u16, Vec<JoinHandle<()>>)> = None; // by wanted port
     let mut last_trust_check = Instant::now() - Duration::from_secs(3600);
     let mut trusted = false;
+    let mut told = ProxyView {
+        ca_file: Some(ca.cert_path.clone()),
+        ..Default::default()
+    };
     loop {
-        let settings = sup.snapshot().await.settings;
+        let Some(settings) = sup.settings().await else {
+            return; // the service is stopping
+        };
         if last_trust_check.elapsed() > Duration::from_secs(30) {
             let path = ca.cert_path.clone();
             trusted = tokio::task::spawn_blocking(move || crate::trust::is_trusted(&path))
@@ -86,74 +92,40 @@ pub async fn run(home: Home, sup: Handle, api_port: u16) {
             last_trust_check = Instant::now();
         }
         let wanted = settings.proxy.then_some(settings.proxy_port);
-        let current = running.as_ref().map(|(w, _, _)| *w);
-        if wanted != current {
-            if let Some((_, _, tasks)) = running.take() {
+        if wanted != running.as_ref().map(|(w, _)| *w) {
+            if let Some((_, tasks)) = running.take() {
                 for t in tasks {
                     t.abort();
                 }
             }
-            match wanted {
-                None => {
-                    sup.set_proxy(ProxyView {
-                        ca_file: Some(ca.cert_path.clone()),
-                        trusted,
-                        ..Default::default()
-                    })
-                    .await
-                }
-                Some(port) => {
-                    match listen(&home, port, resolver.clone(), sup.clone(), api_port).await {
-                        Ok((actual, taken, tasks)) => {
-                            tracing::info!(port = actual, "proxy listening");
-                            let problem = (actual != port).then(|| {
+            told = ProxyView {
+                ca_file: Some(ca.cert_path.clone()),
+                trusted,
+                ..Default::default()
+            };
+            if let Some(port) = wanted {
+                match listen(&home, port, resolver.clone(), sup.clone(), api_port).await {
+                    Ok((actual, taken, tasks)) => {
+                        tracing::info!(port = actual, "proxy listening");
+                        told.running = true;
+                        told.port = Some(actual);
+                        told.pin = Some(resolver.pin());
+                        told.problem = (actual != port).then(|| {
                             if taken {
                                 format!("Another program already serves port {port}, so addresses use port {actual}.")
                             } else {
                                 format!("Port {port} needs a permission this system does not give yet; addresses use port {actual}. Run “treehost trust” once to fix it.")
                             }
                         });
-                            sup.set_proxy(ProxyView {
-                                running: true,
-                                port: Some(actual),
-                                pin: Some(resolver.pin()),
-                                trusted,
-                                problem,
-                                ca_file: Some(ca.cert_path.clone()),
-                            })
-                            .await;
-                            running = Some((port, actual, tasks));
-                        }
-                        Err(e) => {
-                            sup.set_proxy(ProxyView {
-                                problem: Some(e),
-                                ca_file: Some(ca.cert_path.clone()),
-                                trusted,
-                                ..Default::default()
-                            })
-                            .await;
-                            running = None;
-                        }
+                        running = Some((port, tasks));
                     }
+                    Err(e) => told.problem = Some(e),
                 }
             }
-        } else if let Some((w, actual, _)) = &running {
-            // Keep the trust state fresh.
-            let snap_proxy = sup.snapshot().await.proxy;
-            if snap_proxy.trusted != trusted {
-                let problem = (*actual != *w)
-                    .then(|| snap_proxy.problem.clone())
-                    .flatten();
-                sup.set_proxy(ProxyView {
-                    running: true,
-                    port: Some(*actual),
-                    pin: Some(resolver.pin()),
-                    trusted,
-                    problem,
-                    ca_file: Some(ca.cert_path.clone()),
-                })
-                .await;
-            }
+            sup.set_proxy(told.clone()).await;
+        } else if told.trusted != trusted {
+            told.trusted = trusted;
+            sup.set_proxy(told.clone()).await;
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }

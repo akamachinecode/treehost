@@ -5,11 +5,11 @@
 //! without optional locks, so it never gets in the way of an agent that is
 //! committing in the same worktree, and without the repository's fsmonitor.
 
+use crate::git::mtime;
 use crate::store::now;
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-use std::time::UNIX_EPOCH;
 
 /// How many files with uncommitted changes are looked at to tell when the
 /// worktree last changed.
@@ -49,6 +49,9 @@ pub struct Work {
     /// Its work is finished: everything is in the main branch, or its branch
     /// was deleted on the server (which is what merging a pull request does).
     pub merged: bool,
+    /// The same, for its commits alone.
+    #[serde(skip)]
+    landed: bool,
 }
 
 /// What a branch changes, in full.
@@ -94,32 +97,21 @@ pub struct FileChange {
 }
 
 /// Something cheap to compare that changes with every commit, checkout or
-/// `git add` in a worktree, so git only runs when there is news.
-pub fn stamp(worktree: &Path) -> u64 {
-    let Some(dir) = git_dir(worktree) else {
-        return 0;
-    };
-    ["HEAD", "logs/HEAD", "index"]
-        .iter()
-        .filter_map(|f| std::fs::metadata(dir.join(f)).ok()?.modified().ok())
-        .filter_map(|t| t.duration_since(UNIX_EPOCH).ok())
-        .fold(0u64, |acc, d| {
-            acc.wrapping_mul(31).wrapping_add(d.as_nanos() as u64)
-        })
+/// `git add` in a worktree, so git only runs when there is news. `git` is the
+/// folder where git keeps the worktree's state.
+pub fn stamp(git: &Path) -> u64 {
+    changes_of(git, &["HEAD", "logs/HEAD", "index"])
 }
 
-/// A worktree's own git folder: `.git`, or what its `.git` file points at.
-fn git_dir(worktree: &Path) -> Option<PathBuf> {
-    let dotgit = worktree.join(".git");
-    if dotgit.is_dir() {
-        return Some(dotgit);
-    }
-    let text = std::fs::read_to_string(&dotgit).ok()?;
-    let rel = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
-    Some(if rel.is_absolute() {
-        rel
-    } else {
-        worktree.join(rel)
+/// The same for what a repository's worktrees share: a merge or a fetch
+/// changes what every branch is ahead of.
+pub fn shared_stamp(common: &Path) -> u64 {
+    changes_of(common, &["HEAD", "logs/HEAD", "FETCH_HEAD", "packed-refs"])
+}
+
+fn changes_of(dir: &Path, files: &[&str]) -> u64 {
+    files.iter().fold(1, |acc, f| {
+        acc.wrapping_mul(31).wrapping_add(mtime(&dir.join(f)))
     })
 }
 
@@ -144,34 +136,52 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 /// The references a repository's main branch goes by, the server's first:
 /// `origin/main` and `main`. A branch's own work is what is in neither.
 fn bases(worktree: &Path) -> Vec<String> {
-    let remote = git(
-        worktree,
-        &[
-            "symbolic-ref",
-            "--quiet",
-            "--short",
-            "refs/remotes/origin/HEAD",
-        ],
-    )
-    .map(|s| s.trim().to_owned())
-    .filter(|s| !s.is_empty());
-    let names: Vec<String> = match remote.as_deref().and_then(|r| r.strip_prefix("origin/")) {
-        Some(n) => vec![n.to_owned()],
-        None => vec!["main".into(), "master".into(), "trunk".into()],
-    };
-    for n in names {
-        let found: Vec<String> = [
+    const HEAD: &str = "refs/remotes/origin/HEAD";
+    let pair = |n: &str| {
+        [
             format!("refs/remotes/origin/{n}"),
             format!("refs/heads/{n}"),
         ]
-        .into_iter()
-        .filter(|r| git(worktree, &["rev-parse", "--verify", "--quiet", r]).is_some())
-        .collect();
-        if !found.is_empty() {
-            return found;
+    };
+    // One question for all of them: this runs for every worktree.
+    let ask = |refs: &[String]| -> Vec<(String, String)> {
+        let mut args = vec!["for-each-ref", "--format=%(refname) %(symref)"];
+        args.extend(refs.iter().map(String::as_str));
+        git(worktree, &args)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .map(|(name, to)| (name.to_owned(), to.to_owned()))
+            .collect()
+    };
+    let usual = ["main", "master", "trunk"];
+    let mut refs: Vec<String> = usual.iter().flat_map(|n| pair(n)).collect();
+    refs.push(HEAD.into());
+    let mut found = ask(&refs);
+    let default = found
+        .iter()
+        .find(|(name, _)| name == HEAD)
+        .and_then(|(_, to)| to.strip_prefix("refs/remotes/origin/"))
+        .map(str::to_owned);
+    let names: Vec<String> = match default {
+        Some(n) => {
+            if !usual.contains(&n.as_str()) {
+                found = ask(&pair(&n));
+            }
+            vec![n]
         }
-    }
-    Vec::new()
+        None => usual.map(String::from).to_vec(),
+    };
+    names
+        .iter()
+        .map(|n| {
+            pair(n)
+                .into_iter()
+                .filter(|r| found.iter().any(|(name, _)| name == r))
+                .collect::<Vec<_>>()
+        })
+        .find(|refs| !refs.is_empty())
+        .unwrap_or_default()
 }
 
 /// The agent a branch, a folder or a commit's trailers name.
@@ -233,25 +243,10 @@ pub fn read(worktree: &Path, branch: Option<&str>, main: bool) -> Option<Work> {
         commit,
         subject,
         committed_at,
-        changed_at: committed_at,
         ..Default::default()
     };
-
-    let dirty = uncommitted(worktree);
-    w.uncommitted = dirty.len() as u32;
-    let newest = dirty
-        .iter()
-        .take(DIRTY_LOOKED_AT)
-        .filter_map(|f| std::fs::metadata(worktree.join(f)).ok()?.modified().ok())
-        .filter_map(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .max()
-        .unwrap_or(0);
-    // A file dated in the future says nothing.
-    w.changed_at = w.changed_at.max(newest.min(now()));
-
-    let bases = bases(worktree);
-    if !main && let Some(base) = bases.first() {
+    let bases = if main { Vec::new() } else { bases(worktree) };
+    if let Some(base) = bases.first() {
         let mut args = vec!["rev-list", "--count", "HEAD", "--not"];
         args.extend(bases.iter().map(String::as_str));
         w.ahead = count(worktree, &args);
@@ -276,10 +271,28 @@ pub fn read(worktree: &Path, branch: Option<&str>, main: bool) -> Option<Work> {
             .is_some_and(|t| t.trim() == "[gone]")
         });
         // A branch with nothing of its own yet is new, not finished.
-        w.merged = w.uncommitted == 0
-            && (gone || (w.ahead == 0 && branch.is_some_and(|b| worked_on(worktree, b, w.behind))));
+        w.landed =
+            gone || (w.ahead == 0 && branch.is_some_and(|b| worked_on(worktree, b, w.behind)));
     }
-    Some(w)
+    Some(read_files(worktree, w))
+}
+
+/// Reads again only what changes without a commit: the files saved since the
+/// last one. One question to git instead of six, for the worktrees whose git
+/// files say that nothing else moved.
+pub fn read_files(worktree: &Path, mut w: Work) -> Work {
+    let dirty = uncommitted(worktree);
+    let newest = dirty
+        .iter()
+        .take(DIRTY_LOOKED_AT)
+        .map(|f| mtime(&worktree.join(f)) / 1_000_000_000)
+        .max()
+        .unwrap_or(0);
+    w.uncommitted = dirty.len() as u32;
+    // A file dated in the future says nothing.
+    w.changed_at = w.committed_at.max(newest.min(now()));
+    w.merged = w.landed && w.uncommitted == 0;
+    w
 }
 
 /// Whether a branch ever had commits of its own, once the main branch holds
@@ -462,6 +475,33 @@ mod tests {
     use crate::git::tests::{git as run, repo_with_worktree};
 
     #[test]
+    fn finds_the_main_branch_by_any_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (main, wt) = repo_with_worktree(dir.path());
+        assert_eq!(bases(&wt), ["refs/heads/main"]);
+        // A server whose main branch has another name.
+        run(&main, &["branch", "develop"]);
+        run(
+            &main,
+            &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+        );
+        run(&main, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert_eq!(bases(&wt), ["refs/remotes/origin/main", "refs/heads/main"]);
+        run(
+            &main,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/develop",
+            ],
+        );
+        assert_eq!(
+            bases(&wt),
+            ["refs/remotes/origin/develop", "refs/heads/develop"]
+        );
+    }
+
+    #[test]
     fn reads_a_branchs_work() {
         let dir = tempfile::tempdir().unwrap();
         let (main, wt) = repo_with_worktree(dir.path());
@@ -473,7 +513,8 @@ mod tests {
         assert!(!w.merged);
 
         std::fs::write(wt.join("a.txt"), "one\ntwo\n").unwrap();
-        let before = stamp(&wt);
+        let own = main.join(".git/worktrees").join(wt.file_name().unwrap());
+        let before = stamp(&own);
         run(&wt, &["add", "."]);
         run(
             &wt,
@@ -484,7 +525,7 @@ mod tests {
                 "feat: add a\n\nCo-Authored-By: Claude <noreply@example.com>",
             ],
         );
-        assert_ne!(stamp(&wt), before);
+        assert_ne!(stamp(&own), before);
         std::fs::write(wt.join("b c.txt"), "three\n").unwrap();
         let w = read(&wt, Some("feat/x"), false).unwrap();
         assert_eq!((w.ahead, w.behind, w.uncommitted), (1, 0, 1));
@@ -492,6 +533,13 @@ mod tests {
         assert_eq!(w.subject, "feat: add a");
         assert_eq!(w.agent, Some("Claude"));
         assert!(w.changed_at >= w.committed_at);
+
+        // One more file, and the rest as it was.
+        std::fs::write(wt.join("d.txt"), "four\n").unwrap();
+        let again = read_files(&wt, w.clone());
+        assert_eq!(again, read(&wt, Some("feat/x"), false).unwrap());
+        assert_eq!(again.uncommitted, 2);
+        std::fs::remove_file(wt.join("d.txt")).unwrap();
 
         let c = changes(&wt);
         assert_eq!(c.base, "main");

@@ -209,8 +209,9 @@ fn follow(app: AppHandle) {
         .into();
     let mut last: Option<Vec<Running>> = None;
     let mut summaries: Option<BTreeMap<String, Seen>> = None;
+    let mut tag = String::new();
     loop {
-        let snapshot = state(&agent, port, &token);
+        let snapshot = state(&agent, port, &token, &mut tag);
         // Say once when a worktree stops working; nothing else is worth a notification.
         if let Some(s) = &snapshot {
             let now = summaries_of(s);
@@ -243,13 +244,26 @@ fn follow(app: AppHandle) {
     }
 }
 
-fn state(agent: &ureq::Agent, port: u16, token: &str) -> Option<Value> {
+/// Everything, when something changed since the answer with this `tag`.
+fn state(agent: &ureq::Agent, port: u16, token: &str, tag: &mut String) -> Option<Value> {
     let mut r = agent
         .get(&format!("http://127.0.0.1:{port}/api/state"))
         .header("X-Treehost-Token", token)
+        .header("If-None-Match", tag.as_str())
         .call()
         .ok()?;
-    r.body_mut().read_json().ok()
+    if r.status() == 304 {
+        return None;
+    }
+    let new = r
+        .headers()
+        .get("ETag")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let state = r.body_mut().read_json().ok()?;
+    *tag = new;
+    Some(state)
 }
 
 /// What a notification needs of a worktree.

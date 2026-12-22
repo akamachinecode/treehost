@@ -10,7 +10,7 @@ use crate::scan;
 use crate::settings::Settings;
 use crate::store::{RunRecord, RunStatus, read_activity};
 use crate::supervisor::{Handle, RecipeOutcome, Refusal};
-use crate::view::{Snapshot, WorktreeView};
+use crate::view::WorktreeView;
 use axum::extract::{Path as UrlPath, Query, Request, State as AxState};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -244,8 +244,19 @@ async fn info(AxState(app): AxState<App>) -> Json<serde_json::Value> {
     }))
 }
 
-async fn state(AxState(app): AxState<App>) -> Json<Snapshot> {
-    Json(app.sup.snapshot().await)
+/// Everything, with a tag: a program that asks again and again sends it back,
+/// and gets an empty answer while nothing changed.
+async fn state(AxState(app): AxState<App>, headers: HeaderMap) -> Response {
+    // Before the snapshot: a change in between is sent twice, never missed.
+    let tag = format!("\"{}\"", app.sup.version());
+    let same = headers
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|v| v.as_bytes() == tag.as_bytes());
+    let tag = [(header::ETAG, tag)];
+    if same {
+        return (StatusCode::NOT_MODIFIED, tag).into_response();
+    }
+    (tag, Json(app.sup.snapshot().await)).into_response()
 }
 
 async fn events(
@@ -284,7 +295,7 @@ async fn events(
 }
 
 async fn get_settings(AxState(app): AxState<App>) -> Json<Settings> {
-    Json(app.sup.snapshot().await.settings)
+    Json(app.sup.settings().await.unwrap_or_default())
 }
 
 async fn put_settings(AxState(app): AxState<App>, Json(s): Json<Settings>) -> Response {
@@ -445,7 +456,12 @@ async fn project_icon(AxState(app): AxState<App>, UrlPath(p): UrlPath<String>) -
             bytes,
         )
             .into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+        // Most projects have none, which is no error.
+        None => (
+            StatusCode::NO_CONTENT,
+            [(header::CACHE_CONTROL, "private, max-age=600")],
+        )
+            .into_response(),
     }
 }
 
