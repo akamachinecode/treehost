@@ -45,9 +45,13 @@ export function Flow({
   const cols = columns(recipe);
   const gaps = Math.max(0, cols.length - 1) + (onAdd ? 0.5 : 0);
   const add = onAdd ? 108 : 0;
-  // Short of room: closer steps, then narrower ones, then it scrolls.
   const s = { ...SIZES[size] };
   const wide = (gx: number) => cols.length * s.w + gaps * gx + add;
+  // Wider steps for long names, as far as there is room.
+  const longest = Math.max(0, ...recipe.steps.map((x) => x.id.length)) * 8.4 + 46;
+  const spare = Number.isFinite(room) ? (room - wide(s.gx)) / Math.max(1, cols.length) : 0;
+  s.w += Math.floor(Math.max(0, Math.min(longest - s.w, spare)));
+  // Short of room: closer steps, then narrower ones, then it scrolls.
   if (wide(s.gx) > room) s.gx = 32;
   if (wide(s.gx) > room) s.w = Math.max(s.least, Math.floor((room - gaps * s.gx - add) / Math.max(1, cols.length)));
   const rows = Math.max(1, ...cols.map((c) => c.length));
@@ -87,7 +91,9 @@ export function Flow({
             <button key={step.id} type="button" className={`node${on ? ` ${tone(i)}` : ""}`} style={{ left: p.x, top: p.y, width: s.w, height: s.h }} aria-pressed={onSelect ? selected === step.id : undefined} onClick={() => onSelect?.(step.id)}>
               <span className="node-name">
                 {i ? <Dot tone={tone(i)} /> : null}
-                {step.id}
+                <span className="cut" title={step.id}>
+                  {step.id}
+                </span>
               </span>
               {size === "big" ? (
                 <>

@@ -20,6 +20,8 @@ const SKIP: &[&str] = &[
 pub struct WorktreeInfo {
     /// Its folder.
     pub path: PathBuf,
+    /// The folder where git keeps its state: `HEAD`, the index.
+    pub git: PathBuf,
     /// Its branch, or a short commit id when detached.
     pub branch: Option<String>,
     /// Whether it is the main checkout.
@@ -108,6 +110,7 @@ pub fn worktrees(common: &Path) -> Vec<WorktreeInfo> {
         list.push(WorktreeInfo {
             branch: head_branch(&common.join("HEAD")),
             path: main,
+            git: common.to_path_buf(),
             main: true,
         });
     }
@@ -129,6 +132,7 @@ pub fn worktrees(common: &Path) -> Vec<WorktreeInfo> {
             linked.push(WorktreeInfo {
                 branch: head_branch(&admin.join("HEAD")),
                 path,
+                git: admin,
                 main: false,
             });
         }
@@ -136,6 +140,15 @@ pub fn worktrees(common: &Path) -> Vec<WorktreeInfo> {
     linked.sort_by(|a, b| a.path.cmp(&b.path));
     list.extend(linked);
     list
+}
+
+/// When a file last changed, in nanoseconds; 0 when there is none.
+pub fn mtime(file: &Path) -> u64 {
+    std::fs::metadata(file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as u64)
 }
 
 /// The branch a `HEAD` file points at, or the first 7 characters of its commit.
@@ -226,6 +239,7 @@ pub(crate) mod tests {
             list[0],
             WorktreeInfo {
                 path: main.clone(),
+                git: repos[0].clone(),
                 branch: Some("main".into()),
                 main: true
             }
@@ -234,6 +248,7 @@ pub(crate) mod tests {
             list[1],
             WorktreeInfo {
                 path: wt.clone(),
+                git: repos[0].join("worktrees").join(wt.file_name().unwrap()),
                 branch: Some("feat/x".into()),
                 main: false
             }

@@ -17,8 +17,10 @@ use crate::view::{
 use crate::work::{self, Work};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use treehost_core::address::{host, label, unique_labels};
@@ -46,6 +48,7 @@ const MAX_PAGES: usize = 8;
 pub struct Handle {
     tx: mpsc::Sender<Cmd>,
     updates: broadcast::Sender<Update>,
+    version: Arc<AtomicU64>,
 }
 
 /// Why a request was refused.
@@ -265,6 +268,8 @@ impl Handle {
         let base_env = crate::shellenv::login_environment().await;
         let (tx, rx) = mpsc::channel(1024);
         let (updates, _) = broadcast::channel(1024);
+        // Never the number another run of the service gave to something else.
+        let version = Arc::new(AtomicU64::new(now() << 20));
         let sup = Sup {
             home,
             settings,
@@ -276,6 +281,7 @@ impl Handle {
             proxy: ProxyView::default(),
             tx: tx.clone(),
             updates: updates.clone(),
+            version: version.clone(),
             adopted: false,
             last_scan: None,
             dirty_instances: false,
@@ -284,7 +290,11 @@ impl Handle {
             readers: Arc::new(Semaphore::new(READERS)),
         };
         tokio::spawn(sup.run(rx));
-        let handle = Handle { tx, updates };
+        let handle = Handle {
+            tx,
+            updates,
+            version,
+        };
         let t = handle.tx.clone();
         tokio::spawn(async move {
             let mut every = tokio::time::interval(Duration::from_secs(2));
@@ -301,6 +311,11 @@ impl Handle {
     /// Subscribes to updates.
     pub fn subscribe(&self) -> broadcast::Receiver<Update> {
         self.updates.subscribe()
+    }
+
+    /// A number that changes with every update.
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
     }
 
     /// Everything, now.
@@ -647,6 +662,44 @@ struct Project {
     worktrees: Vec<Wt>,
     /// Changes when the main branch may have moved, here or on the server.
     stamp: u64,
+    look: Look,
+}
+
+/// When to read a project's worktrees again: at once when something moved, for
+/// a while after it, since git makes a worktree in several steps, and now and
+/// then in case a sign was missed.
+#[derive(Clone, Debug)]
+struct Look {
+    signs: u64,
+    settled: Instant,
+    again: Instant,
+}
+
+const SETTLES: Duration = Duration::from_secs(10);
+const LOOK_EVERY: Duration = Duration::from_secs(30);
+/// How often git is asked everything about a branch that gives no sign, in seconds.
+const READ_ALL_EVERY: u64 = 300;
+
+impl Look {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            signs: 0,
+            settled: now,
+            again: now,
+        }
+    }
+
+    fn due(&mut self, signs: u64, now: Instant) -> bool {
+        if signs != self.signs {
+            self.signs = signs;
+            self.settled = now + SETTLES;
+        } else if now >= self.settled && now < self.again {
+            return false;
+        }
+        self.again = now + LOOK_EVERY;
+        true
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -655,6 +708,8 @@ struct Wt {
     label: String,
     branch: Option<String>,
     path: PathBuf,
+    /// The folder where git keeps its state.
+    git: PathBuf,
     main: bool,
     last_active: u64,
     /// The last activity the window was told about.
@@ -662,8 +717,9 @@ struct Wt {
     work: Option<Work>,
     /// What git's files looked like when `work` was read.
     stamp: u64,
-    /// When `work` was last read.
+    /// When `work` was last read, and when all of it was.
     read_at: u64,
+    read_all_at: u64,
     reading: bool,
     picture: PictureState,
 }
@@ -738,6 +794,7 @@ struct Sup {
     proxy: ProxyView,
     tx: mpsc::Sender<Cmd>,
     updates: broadcast::Sender<Update>,
+    version: Arc<AtomicU64>,
     adopted: bool,
     last_scan: Option<Instant>,
     dirty_instances: bool,
@@ -951,8 +1008,10 @@ impl Sup {
                 let _ = reply.send(route);
             }
             Cmd::Proxy(view) => {
-                self.proxy = view;
-                self.emit_snapshot();
+                if view != self.proxy {
+                    self.proxy = view;
+                    self.emit_snapshot();
+                }
             }
             Cmd::Repos(repos) => {
                 self.reconcile(repos);
@@ -1088,6 +1147,7 @@ impl Sup {
                     file,
                     worktrees: Vec::new(),
                     stamp: 0,
+                    look: Look::new(),
                 },
             );
             changed = true;
@@ -1193,12 +1253,14 @@ impl Sup {
                     label,
                     branch: i.branch.clone(),
                     path: i.path.clone(),
+                    git: i.git.clone(),
                     main: i.main,
                     last_active: old.map_or_else(now, |w| w.last_active),
                     told_active: old.map_or(0, |w| w.told_active),
                     work: old.and_then(|w| w.work.clone()),
                     stamp: old.map_or(0, |w| w.stamp),
                     read_at: old.map_or(0, |w| w.read_at),
+                    read_all_at: old.map_or(0, |w| w.read_all_at),
                     reading: old.is_some_and(|w| w.reading),
                     picture: old.map(|w| w.picture.clone()).unwrap_or_default(),
                 }
@@ -1271,7 +1333,9 @@ impl Sup {
         }
         let ids: Vec<String> = self.projects.keys().cloned().collect();
         for id in ids {
-            self.refresh_worktrees(&id, true);
+            if self.worktrees_moved(&id) {
+                self.refresh_worktrees(&id, true);
+            }
         }
         self.read_work();
         if self
@@ -1283,6 +1347,24 @@ impl Sup {
         self.idle_check();
     }
 
+    /// Whether a project's worktrees may not be as they were: one more or one
+    /// less, another branch in one of them, or a step whose name takes theirs.
+    fn worktrees_moved(&mut self, id: &str) -> bool {
+        let Some(p) = self.projects.get_mut(id) else {
+            return false;
+        };
+        let mut h = DefaultHasher::new();
+        git::mtime(&p.common.join("worktrees")).hash(&mut h);
+        for w in &p.worktrees {
+            git::mtime(&w.git.join("HEAD")).hash(&mut h);
+            w.path.join(".git").exists().hash(&mut h);
+        }
+        for s in &p.file.recipe.steps {
+            s.id.as_str().hash(&mut h);
+        }
+        p.look.due(h.finish(), Instant::now())
+    }
+
     // ---- what each branch holds, and looks like --------------------------------
 
     /// Asks git about the worktrees with news: at once when their git files
@@ -1291,20 +1373,16 @@ impl Sup {
     fn read_work(&mut self) {
         let t = now();
         for p in self.projects.values_mut() {
-            // A merge or a fetch changes what every branch is ahead of.
-            let shared: u64 = ["HEAD", "logs/HEAD", "FETCH_HEAD", "packed-refs"]
-                .iter()
-                .filter_map(|f| std::fs::metadata(p.common.join(f)).ok()?.modified().ok())
-                .filter_map(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-                .fold(1, |a, d| {
-                    a.wrapping_mul(31).wrapping_add(d.as_nanos() as u64)
-                });
+            let shared = work::shared_stamp(&p.common);
             let moved = std::mem::replace(&mut p.stamp, shared) != shared;
             for w in &mut p.worktrees {
                 if w.reading {
+                    if moved {
+                        w.stamp = 0; // what it reads now may be old already
+                    }
                     continue;
                 }
-                let stamp = work::stamp(&w.path);
+                let stamp = work::stamp(&w.git);
                 let quiet = t.saturating_sub(w.work.as_ref().map_or(0, |x| x.changed_at));
                 let every = match quiet {
                     0..3_600 => 20,
@@ -1312,8 +1390,18 @@ impl Sup {
                     _ => 1_800,
                 };
                 let due = t.saturating_sub(w.read_at) >= every;
-                if stamp == w.stamp && !moved && !due {
+                let still = stamp == w.stamp && !moved;
+                if still && !due {
                     continue;
+                }
+                // With no sign from git, only files may have been saved. All of
+                // it now and then: a push moves the main branch without a sign.
+                let before = w
+                    .work
+                    .clone()
+                    .filter(|_| still && t.saturating_sub(w.read_all_at) < READ_ALL_EVERY);
+                if before.is_none() {
+                    w.read_all_at = t;
                 }
                 w.stamp = stamp;
                 w.read_at = t;
@@ -1323,8 +1411,9 @@ impl Sup {
                 let (path, branch, main) = (w.path.clone(), w.branch.clone(), w.main);
                 tokio::spawn(async move {
                     let _turn = readers.acquire_owned().await;
-                    let work = tokio::task::spawn_blocking(move || {
-                        work::read(&path, branch.as_deref(), main)
+                    let work = tokio::task::spawn_blocking(move || match before {
+                        Some(w) => Some(work::read_files(&path, w)),
+                        None => work::read(&path, branch.as_deref(), main),
                     })
                     .await
                     .ok()
@@ -2960,19 +3049,23 @@ impl Sup {
         }
     }
 
-    fn emit(&self, u: Update) {
-        let _ = self.updates.send(u);
+    /// Tells whoever listens. Without anyone, only that something changed.
+    fn emit(&self, update: impl FnOnce() -> Update) {
+        self.version.fetch_add(1, Ordering::AcqRel);
+        if self.updates.receiver_count() > 0 {
+            let _ = self.updates.send(update());
+        }
     }
 
     fn emit_snapshot(&self) {
-        self.emit(Update::Snapshot {
+        self.emit(|| Update::Snapshot {
             snapshot: Box::new(self.snapshot()),
         });
     }
 
     fn emit_project(&self, id: &str) {
         if let Some(p) = self.projects.get(id) {
-            self.emit(Update::Project {
+            self.emit(|| Update::Project {
                 project: Box::new(self.project_view(p)),
             });
         }
@@ -2982,7 +3075,7 @@ impl Sup {
         if let Some(p) = self.projects.get(project)
             && let Some(w) = p.worktrees.iter().find(|w| w.key == worktree)
         {
-            self.emit(Update::Worktree {
+            self.emit(|| Update::Worktree {
                 project: project.to_owned(),
                 worktree: Box::new(self.worktree_view(p, w)),
             });
@@ -3008,7 +3101,7 @@ impl Sup {
             change,
         };
         log_activity(&self.home, &a);
-        self.emit(Update::Activity { activity: a });
+        self.emit(|| Update::Activity { activity: a });
     }
 
     /// The project, worktree and step a host name belongs to.
@@ -3204,6 +3297,25 @@ mod tests {
         c.steps.pop();
         assert_eq!(describe_change(&b, &c), "removed web");
         assert_eq!(describe_change(&b, &b), "no change");
+    }
+
+    #[test]
+    fn looks_at_worktrees_when_something_moved() {
+        let mut look = Look::new();
+        let t = Instant::now();
+        let after = |s| t + Duration::from_secs(s);
+        assert!(look.due(7, t));
+        // Git may still be writing the new worktree.
+        assert!(look.due(7, after(2)));
+        assert!(look.due(7, after(9)));
+        // Then only now and then...
+        assert!(!look.due(7, after(12)));
+        assert!(!look.due(7, after(38)));
+        assert!(look.due(7, after(40)));
+        assert!(!look.due(7, after(42)));
+        // ...or at once.
+        assert!(look.due(8, after(44)));
+        assert!(look.due(8, after(46)));
     }
 
     fn scan_like() -> Recipe {

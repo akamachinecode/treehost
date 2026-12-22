@@ -78,6 +78,13 @@ describe("the desk", () => {
     expect(first(d)?.w.label).toBe("a");
   });
 
+  it("says who and when in few words, so the time is never cut", () => {
+    const claude = { ...wt().work!, agent: "Claude", changed_at: NOW - 21 * 60 };
+    const d = desk([project("shop", [wt({ label: "a", work: claude }), wt({ label: "b", summary: "running", stops_at: NOW + 24 * 60 })])], NOW);
+    expect(d.recent[0].reason).toBe("By Claude 21 min ago");
+    expect(d.on[0].reason).toBe("Stops in 24 min");
+  });
+
   it("keeps the open branch where it was", () => {
     const seen = [project("shop", [{ ...a, unseen: false }, b])];
     const d = desk(seen, NOW, { id: "shop/a", group: "look" });

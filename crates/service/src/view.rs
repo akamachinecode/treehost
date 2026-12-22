@@ -148,7 +148,7 @@ pub struct InstanceView {
 }
 
 /// The proxy.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ProxyView {
     /// Whether it serves.
     pub running: bool,
