@@ -1,6 +1,6 @@
 # ADR-0003: Calm by default: each fact once, colour only for state, details on demand
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by [ADR-0004](0004-the-desk.md) (colours, typefaces, buttons on hover)
 - **Date:** 2026-12-21
 - **Builds on:** [ADR-0001](0001-worktree-previews.md)
 

@@ -140,6 +140,15 @@ impl Resolver {
         })
     }
 
+    /// The key's fingerprint, as Chrome's `--ignore-certificate-errors-spki-list`
+    /// takes it: the SHA-256 of its public key, in base64.
+    pub fn pin(&self) -> String {
+        use base64::Engine;
+        use rcgen::PublicKeyData;
+        let hash = ring::digest::digest(&ring::digest::SHA256, &self.key.subject_public_key_info());
+        base64::engine::general_purpose::STANDARD.encode(hash)
+    }
+
     /// The certified key for a name.
     pub fn for_host(&self, host: &str) -> Option<Arc<CertifiedKey>> {
         let host = host.trim_end_matches('.').to_ascii_lowercase();

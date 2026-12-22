@@ -4,6 +4,7 @@
 
 import type {
   Activity,
+  Changes,
   FolderView,
   Info,
   Recipe,
@@ -42,8 +43,10 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   });
   const text = await res.text();
   const data = text ? (JSON.parse(text) as unknown) : undefined;
-  if (!res.ok && res.status !== 422) {
-    const message = (data as { message?: string } | undefined)?.message ?? `HTTP ${res.status}`;
+  const said = (data as { message?: string } | undefined)?.message;
+  // A recipe with problems comes back as 422 with the problems, not as an error.
+  if (!res.ok && (res.status !== 422 || said)) {
+    const message = said ?? `HTTP ${res.status}`;
     throw new ApiError(message, res.status, data);
   }
   return data as T;
@@ -74,6 +77,17 @@ export const api = {
   logs: (p: string, w: string, q: { step?: string; action?: string }, lines = 400) => {
     const k = q.step ? `step=${encodeURIComponent(q.step)}` : `action=${encodeURIComponent(q.action ?? "")}`;
     return call<{ lines: string[] }>("GET", `${wt(p, w)}/logs?${k}&lines=${lines}`);
+  },
+  changes: (p: string, w: string) => call<Changes>("GET", `${wt(p, w)}/changes`),
+  seen: (p: string, w: string) => call<void>("POST", `${wt(p, w)}/seen`),
+  takePicture: (p: string, w: string) => call<void>("POST", `${wt(p, w)}/picture`, {}),
+  setPages: (p: string, pages: string[]) => call<void>("PUT", `/api/projects/${encodeURIComponent(p)}/pages`, { pages }),
+  remove: (p: string, w: string) => call<void>("DELETE", wt(p, w)),
+  /** `v` is the picture's time, so a new one is never taken for an old one. */
+  pictureUrl: (p: string, w: string, q: { page: string; v: number; size?: "phone" | "desktop"; when?: "seen" }) => {
+    const s = new URLSearchParams({ page: q.page, size: q.size ?? "desktop", v: String(q.v), token: token() });
+    if (q.when) s.set("when", q.when);
+    return `${wt(p, w)}/picture?${s.toString()}`;
   },
   iconUrl: (p: string) => `/api/projects/${encodeURIComponent(p)}/icon?token=${encodeURIComponent(token())}`,
   logStreamUrl: (p: string, w: string, q: { step?: string; action?: string }) => {

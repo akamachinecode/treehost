@@ -36,6 +36,17 @@ Versions observed: pnpm 11–12, Astro 7, Next.js 16, dekit 0.10.3, portless 0.1
 - **Worktrees** appear in `git worktree list --porcelain`. The first entry is the main checkout.
 - **Many repositories run nothing** (dotfiles, notes). Keep them out of the way, not hidden.
 
+## What a branch holds
+
+- **"Nothing ahead of main" is not "finished".** A branch just created and a branch already merged look the same in the commit graph. The branch's reflog tells them apart: only the second one has commits of its own. A squash merge leaves the branch ahead; its upstream being gone is the sign.
+- **Read git without locking it.** `GIT_OPTIONAL_LOCKS=0` keeps `git status` from writing the index while an agent commits, and `core.fsmonitor=false` keeps it from leaving a daemon per worktree.
+- **Package managers bury the reason of a failure** under ten lines of their own. The last line with `Error:` is where to start reading.
+
+## Pictures
+
+- **Headless Chrome with `--virtual-time-budget` never ends on a page that keeps an event stream open,** as hot reload does. Driving the browser through DevTools works.
+- **A browser outlives the service that started it** when the service is killed. On Unix, a small shell that waits for the service's end of a pipe ends it.
+
 ## Importing from dekit
 
 - **States:** a dekit task can be `ready` while its port does not listen yet, so an import gives every service a real ready check.

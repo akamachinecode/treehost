@@ -18,6 +18,12 @@ const paths: Record<string, string> = {
   settings: "M8 5.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4",
   agent: "M5 6.5h.01M11 6.5h.01M3.5 3.5h9v7h-5l-3 2.5v-2.5h-1z",
   copy: "M5.5 5.5h7v7h-7zM3.5 10.5v-7h7",
+  search: "M7 3a4 4 0 1 1 0 8 4 4 0 0 1 0-8M10 10l3 3",
+  camera: "M2.5 5.5h2.5l1-1.5h4l1 1.5h2.5v7h-11zM8 7a2 2 0 1 1 0 4 2 2 0 0 1 0-4",
+  warn: "M8 2.8 14 13H2zM8 6.8v2.8M8 11.4h.01",
+  back: "M10 4 6 8l4 4",
+  trash: "M3 4.5h10M6.5 4.5v-1.5h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5",
+  chat: "M3 3.5h10v7H8l-3 2.5v-2.5H3z",
 };
 
 export function Icon({ name, size = 16, label }: { name: keyof typeof paths | string; size?: number; label?: string }) {
@@ -29,7 +35,7 @@ export function Icon({ name, size = 16, label }: { name: keyof typeof paths | st
       viewBox="0 0 16 16"
       fill={fill ? "currentColor" : "none"}
       stroke={fill ? "none" : "currentColor"}
-      strokeWidth={1.5}
+      strokeWidth={name === "more" ? 2.4 : 1.5}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden={label ? undefined : true}

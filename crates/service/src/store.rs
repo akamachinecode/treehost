@@ -29,6 +29,38 @@ pub struct ProjectFile {
     pub keep_running: BTreeSet<String>,
     /// The last run of each action, by `worktree/action`.
     pub runs: BTreeMap<String, RunRecord>,
+    /// Since when the project is known. Work older than this is not news.
+    pub known_since: u64,
+    /// When the user last looked at each worktree.
+    pub seen: BTreeMap<String, u64>,
+    /// The pages to picture, as paths. None: the first page.
+    pub pages: Vec<String>,
+    /// The pictures of each worktree.
+    pub pictures: BTreeMap<String, Vec<Picture>>,
+}
+
+/// A picture of one page of a worktree. The image itself is a file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Picture {
+    /// The page: `/pricing`.
+    pub page: String,
+    /// When it was taken.
+    pub at: u64,
+    /// The commit the worktree was at.
+    #[serde(default)]
+    pub commit: String,
+    /// Whether there is one at a phone's size too.
+    #[serde(default)]
+    pub phone: bool,
+    /// When the picture from the user's last look was taken, if one is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_at: Option<u64>,
+    /// What the page answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// The errors it logged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
 }
 
 /// One change to a recipe.

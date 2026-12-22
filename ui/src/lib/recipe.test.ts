@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Recipe, Step } from "../api/types";
-import { columns, commandText, freeName, hasLoop, removeStep, rename, splitArgs, suggestions, wouldCycle } from "./recipe";
+import { columns, commandText, freeName, hasLoop, removeStep, rename, shortlist, splitArgs, suggestions, wouldCycle } from "./recipe";
 import { apply } from "../api/store";
 
 const step = (id: string, needs: string[] = []): Step => ({
@@ -57,17 +57,28 @@ describe("recipe", () => {
     const s = suggestions({ steps: [{ ...step("web") }], actions: [] }, proposal);
     expect(s.steps.map((x) => x.id)).toEqual(["admin"]);
     expect(s.actions.map((x) => x.id)).toEqual(["test"]);
+    // Its own step already starts it, from another folder.
+    expect(suggestions({ steps: [{ ...step("admin"), folder: ".", command: { type: "script", name: "dev:admin" } }], actions: [] }, proposal).steps.map((x) => x.id)).toEqual(["web"]);
+  });
+
+  it("offers a few scripts of many, with the one in use", () => {
+    const few = ["dev", "build"];
+    expect(shortlist(few, "dev", "service")).toEqual(few);
+    const many = ["build", "check:all", "db:up", "dev", "dev:api", "format", "lint", "notify", "start", "test"];
+    expect(shortlist(many, "notify", "service")).toEqual(["dev", "dev:api", "notify", "start"]);
+    expect(shortlist(many, undefined, "action")).toEqual(["build", "check:all", "format", "lint", "test"]);
   });
 });
 
 describe("store", () => {
   it("patches a worktree in place", () => {
-    const w = { key: "k", label: "main", path: "/p", main: true, summary: "off" as const, keep_running: false, instances: {}, runs: {} };
+    const w = { key: "k", label: "main", path: "/p", main: true, summary: "off" as const, keep_running: false, instances: {}, runs: {}, unseen: false, pictures: [] };
     const snap = {
       version: "0",
-      settings: { folders: [], idle_minutes: 30, ready_timeout_seconds: 120, api_port: 1, proxy_port: 443, proxy: true },
+      settings: { folders: [], idle_minutes: 30, ready_timeout_seconds: 120, api_port: 1, proxy_port: 443, proxy: true, pictures: true },
       proxy: { running: false, trusted: false },
-      projects: [{ id: "p", label: "shop", name: "shop", path: "/p", recipe: { steps: [] }, problems: [], columns: [], history: [], worktrees: [w] }],
+      camera: {},
+      projects: [{ id: "p", label: "shop", name: "shop", path: "/p", recipe: { steps: [] }, pages: ["/"], problems: [], columns: [], history: [], worktrees: [w] }],
     };
     const next = apply(snap, { type: "worktree", project: "p", worktree: { ...w, summary: "running" } });
     expect(next?.projects[0].worktrees[0].summary).toBe("running");

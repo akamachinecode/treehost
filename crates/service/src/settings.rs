@@ -25,6 +25,8 @@ pub struct Settings {
     pub proxy_port: u16,
     /// Whether the proxy runs.
     pub proxy: bool,
+    /// Whether to take pictures of the worktrees' pages.
+    pub pictures: bool,
 }
 
 impl Default for Settings {
@@ -36,6 +38,7 @@ impl Default for Settings {
             api_port: DEFAULT_API_PORT,
             proxy_port: 443,
             proxy: true,
+            pictures: true,
         }
     }
 }

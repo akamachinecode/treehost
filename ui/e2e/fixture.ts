@@ -1,5 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,7 +10,7 @@ export interface Service {
   root: string;
   repo: string;
   token: string;
-  stop: () => void;
+  stop: () => Promise<void>;
 }
 
 const server = (name: string) => `const http = require("http");
@@ -52,16 +52,17 @@ async function freePort(): Promise<number> {
   });
 }
 
-export async function startService(opts: { folders: boolean }): Promise<Service> {
+export async function startService(opts: { folders: boolean; fill?: (root: string) => void; browser?: string; proxy?: boolean }): Promise<Service> {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "treehost-ui-")));
   const home = join(root, "home");
   mkdirSync(home, { recursive: true });
-  const repo = makeRepo(root);
-  writeFileSync(join(home, "settings.json"), JSON.stringify({ folders: opts.folders ? [join(root, "projects")] : [], proxy: false }));
+  const repo = opts.fill ? "" : makeRepo(root);
+  opts.fill?.(root);
+  writeFileSync(join(home, "settings.json"), JSON.stringify({ folders: opts.folders ? [join(root, "projects")] : [], proxy: opts.proxy ?? false }));
   const port = await freePort();
   const bin = resolve(import.meta.dirname, "../../target/debug/treehost");
   const child: ChildProcess = spawn(bin, ["service", "--port", String(port)], {
-    env: { ...process.env, TREEHOST_HOME: home, TREEHOST_LOGIN_SHELL: "0", RUST_LOG: "warn" },
+    env: { ...process.env, TREEHOST_HOME: home, TREEHOST_LOGIN_SHELL: "0", TREEHOST_BROWSER: opts.browser ?? "none", RUST_LOG: "warn" },
     stdio: "ignore",
   });
   const url = `http://127.0.0.1:${port}`;
@@ -76,14 +77,18 @@ export async function startService(opts: { folders: boolean }): Promise<Service>
           root,
           repo,
           token,
-          stop: () => {
-            // Stop the apps first, then the service.
-            void fetch(`${url}/api/state`, { headers: { "X-Treehost-Token": token } })
-              .then((r) => r.json())
-              .then(async (s: { projects: { id: string; worktrees: { key: string }[] }[] }) => {
-                for (const p of s.projects) for (const w of p.worktrees) await fetch(`${url}/api/projects/${p.id}/worktrees/${w.key}/stop`, { method: "POST", headers: { "X-Treehost-Token": token } });
-              })
-              .finally(() => setTimeout(() => child.kill(), 1500));
+          // The apps first: they outlive the service on purpose.
+          stop: async () => {
+            const headers = { "X-Treehost-Token": token, "Content-Type": "application/json" };
+            const state = async () => (await (await fetch(`${url}/api/state`, { headers })).json()) as { projects: { id: string; worktrees: { key: string; summary: string }[] }[] };
+            try {
+              for (const p of (await state()).projects) for (const w of p.worktrees) await fetch(`${url}/api/projects/${p.id}/worktrees/${w.key}/stop`, { method: "POST", headers, body: "{}" });
+              for (let i = 0; i < 50 && (await state()).projects.some((p) => p.worktrees.some((w) => w.summary !== "off")); i++) await new Promise((r) => setTimeout(r, 100));
+            } finally {
+              child.kill();
+              await new Promise((r) => (child.exitCode === null && child.signalCode === null ? child.once("exit", r) : r(null)));
+              rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+            }
           },
         };
       }

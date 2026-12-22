@@ -3,7 +3,8 @@
 //! mirrors these types.
 
 use crate::settings::Settings;
-use crate::store::{Activity, RunRecord};
+use crate::store::{Activity, Picture, RunRecord};
+use crate::work::Work;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -21,6 +22,8 @@ pub struct Snapshot {
     pub settings: Settings,
     /// The proxy.
     pub proxy: ProxyView,
+    /// What takes the pictures.
+    pub camera: CameraView,
 }
 
 /// A project.
@@ -45,6 +48,8 @@ pub struct ProjectView {
     pub columns: Vec<Vec<StepId>>,
     /// The latest recipe changes, newest first.
     pub history: Vec<ChangeView>,
+    /// The pages Treehost takes pictures of, the first one first.
+    pub pages: Vec<String>,
     /// Its worktrees, main checkout first.
     pub worktrees: Vec<WorktreeView>,
 }
@@ -95,10 +100,23 @@ pub struct WorktreeView {
     /// Since when it has been running, in seconds since the epoch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since: Option<u64>,
+    /// When it will stop for being idle, unless someone uses it before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stops_at: Option<u64>,
     /// Every step of the recipe in this worktree.
     pub instances: BTreeMap<StepId, InstanceView>,
     /// The last run of each action.
     pub runs: BTreeMap<StepId, RunRecord>,
+    /// What its branch holds, once git has told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<Work>,
+    /// Whether it has work the user has not looked at yet.
+    pub unseen: bool,
+    /// What its pages look like, in the project's order.
+    pub pictures: Vec<Picture>,
+    /// Whether a picture is being taken.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub taking_picture: bool,
 }
 
 /// One step in one worktree.
@@ -121,6 +139,9 @@ pub struct InstanceView {
     /// Started outside Treehost: a fixed port that was already answering.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub external: bool,
+    /// Why it failed, in a sentence, when its output tells.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
     /// The last lines of its output, when it failed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub excerpt: Vec<String>,
@@ -142,6 +163,17 @@ pub struct ProxyView {
     /// The certificate authority's file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ca_file: Option<PathBuf>,
+    /// The fingerprint of the key its certificates use, for the camera.
+    #[serde(skip)]
+    pub pin: Option<String>,
+}
+
+/// What takes the pictures.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct CameraView {
+    /// The browser it uses. None: this computer has none it can use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser: Option<String>,
 }
 
 /// What the event stream sends after the first snapshot.

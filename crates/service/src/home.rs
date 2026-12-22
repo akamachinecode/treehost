@@ -7,6 +7,8 @@
 //! <home>/projects/<id>.json       a project's recipe, its history and its runs
 //! <home>/instances.json           running processes, to adopt after a restart
 //! <home>/logs/<id>/<wt>/<x>.log   output of each step and action
+//! <home>/pictures/<id>/<wt>/…     what each worktree looks like
+//! <home>/camera/                  the browser that takes them, while it runs
 //! ```
 //!
 //! `TREEHOST_HOME` overrides the location (tests, development). The default
@@ -76,6 +78,16 @@ impl Home {
             .join(project)
             .join(worktree)
             .join(format!("{name}.log"))
+    }
+
+    /// The pictures of a worktree's pages.
+    pub fn pictures(&self, project: &str, worktree: &str) -> PathBuf {
+        self.root.join("pictures").join(project).join(worktree)
+    }
+
+    /// Where the browser that takes the pictures keeps its files.
+    pub fn camera(&self) -> PathBuf {
+        self.root.join("camera")
     }
 
     /// Reads the token, creating it the first time.
