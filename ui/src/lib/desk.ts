@@ -141,9 +141,10 @@ export function desk(projects: ProjectView[], now: number, held?: { id: string; 
       if (!group) continue;
       const r = reason(w, now);
       const step = failedStep(w);
-      // Short: the heading says it runs, and the red picture that it failed.
+      // Short, so the time is never cut: the heading says it runs, the red
+      // picture that it failed, and the row that someone changed it.
       const cause = step && why(w, step);
-      const text = cause ? cause[0].toUpperCase() + cause.slice(1) : group === "on" ? r.text.replace(/^Running, s/, "S") : r.text;
+      const text = cause ? cause[0].toUpperCase() + cause.slice(1) : r.text.replace(/^Running, s/, "S").replace(/^(\w+) changed it /, "By $1 ");
       out[group].push({ id, project, w, group, ...names(project, w), reason: text, tone: r.tone });
     }
   }

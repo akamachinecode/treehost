@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { git, startService, write, type Service } from "./fixture";
 
 let svc: Service | undefined;
@@ -11,9 +11,11 @@ test.afterEach(async () => {
 const state = async () => (await fetch(`${svc!.url}/api/state`, { headers: { "X-Treehost-Token": svc!.token } })).json();
 const post = (path: string, body: unknown = {}, who = "you") =>
   fetch(`${svc!.url}/api${path}`, { method: "POST", headers: { "X-Treehost-Token": svc!.token, "X-Treehost-Client": who, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const put = (path: string, body: unknown) => fetch(`${svc!.url}/api${path}`, { method: "PUT", headers: { "X-Treehost-Token": svc!.token, "Content-Type": "application/json" }, body: JSON.stringify(body) });
 const errors = (page: Page) => {
   const list: string[] = [];
   page.on("pageerror", (e) => list.push(e.message));
+  page.on("console", (m) => m.type() === "error" && list.push(`${m.text()} ${new URL(m.location().url || svc!.url).pathname}`));
   return list;
 };
 const commit = (cwd: string, message: string) => {
@@ -75,7 +77,7 @@ test("new work asks to be looked at, and looking is enough", async ({ page }) =>
   commit(`${svc.root}/worktrees/acme-redesign`, "Keep the cart between visits\n\nCo-Authored-By: Claude <agent@example.com>");
   await expect(list.getByRole("heading", { name: /New since you looked/ })).toBeVisible({ timeout: 40_000 });
   const row = list.getByRole("link", { name: /Redesign/ });
-  await expect(row).toContainText("Claude changed it");
+  await expect(row).toContainText("By Claude just now");
   await expect(row.getByRole("img", { name: "new" })).toBeVisible();
   // Open it with the keyboard.
   await page.keyboard.press("k");
@@ -196,6 +198,7 @@ test("agents and settings", async ({ page }) => {
 });
 
 test("many projects with long names: every row on its line, and it scrolls", async ({ page }) => {
+  const bad = errors(page);
   svc = await startService({ folders: true });
   for (let i = 1; i <= 14; i++) {
     const repo = `${svc.root}/projects/a-project-with-quite-a-long-name-${i}`;
@@ -220,6 +223,9 @@ test("many projects with long names: every row on its line, and it scrolls", asy
   await expect(page.locator(".branch-row")).toHaveCount(5);
   await page.getByRole("button", { name: /\d+ more/ }).click();
   expect(await page.locator(".branch-row").count()).toBeGreaterThan(14);
+  // Projects without an icon show their initials, and that is no error.
+  await expect(page.locator(".project-row .icon-tile").getByText(/^A/).first()).toBeVisible();
+  expect(bad).toEqual([]);
 });
 
 test("a narrow window shows the list or the page, and the way back", async ({ page }) => {
@@ -232,6 +238,18 @@ test("a narrow window shows the list or the page, and the way back", async ({ pa
   await expect(row).toBeHidden();
   const over = await page.locator(".sheet").evaluate((e) => e.scrollWidth > e.clientWidth);
   expect(over).toBe(false);
+  // The menu is beside the title, not on a line of its own.
+  const top = async (l: Locator) => (await l.boundingBox())!.y;
+  expect(await top(page.locator(".branch-do"))).toBeLessThan(await top(page.locator(".branch-line")));
+  // A step with a long name keeps its state in its box.
+  const { recipe } = (await state()).projects[0];
+  recipe.steps.push({ ...recipe.steps[0], id: "build-the-packages-and-their-types", needs: [] });
+  expect((await put("/projects/acme-shop/recipe", { recipe })).status).toBe(200);
+  const node = page.getByRole("group", { name: "Steps and their output" }).getByRole("button", { name: /build-the-packages/ });
+  await expect(node).toBeVisible();
+  const [box, says] = [(await node.boundingBox())!, (await node.locator(".node-says").boundingBox())!];
+  expect(says.height).toBeGreaterThan(12);
+  expect(says.y + says.height).toBeLessThanOrEqual(box.y + box.height);
   await page.getByRole("link", { name: "All branches" }).click();
   await expect(row).toBeVisible();
 });

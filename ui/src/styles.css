@@ -174,6 +174,14 @@ kbd {
   white-space: nowrap;
 }
 
+.lines-2 {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 .grow {
   flex: 1;
 }
@@ -812,14 +820,6 @@ button.chip:hover:not(:disabled) {
   color: var(--ink-2);
 }
 
-/* Why something failed is worth two lines. */
-.branch-why.two {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
 .branch-why .dot {
   width: 8px;
   height: 8px;
@@ -1358,6 +1358,7 @@ button.chip:hover:not(:disabled) {
   align-items: baseline;
   margin-bottom: 13px;
   font-size: 18px;
+  white-space: nowrap;
 }
 
 .branch-grid h2 :is(a, button) {
@@ -1371,7 +1372,6 @@ button.chip:hover:not(:disabled) {
 .branch-grid h2 button {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* The branch, drawn: its commits hang on it, and it grows from the trunk. */
@@ -1532,6 +1532,7 @@ button.chip:hover:not(:disabled) {
 .node {
   position: absolute;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: center;
   gap: 3px;
   padding: 0 15px;
@@ -2391,6 +2392,12 @@ dialog::backdrop {
 
   .branch-name {
     flex-basis: 100%;
+  }
+
+  /* Only the menu: it stays beside the title. */
+  .branch-head:has(.branch-do > :only-child) {
+    flex-wrap: nowrap;
+    align-items: start;
   }
 
   .page-head .tabs {

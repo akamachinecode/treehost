@@ -84,11 +84,11 @@ function Section({ group, items, currentId }: { group: Group; items: Item[]; cur
           <Thumb project={i.project} w={i.w} />
           <span className="branch-text">
             <span className="branch-title">
-              <span className="cut">{i.title}</span>
+              <span className="lines-2">{i.title}</span>
               {i.w.unseen ? <span className="new-dot" role="img" aria-label="new" /> : null}
             </span>
             <span className="branch-where cut">{i.where}</span>
-            <span className={`branch-why ${i.tone === "bad" ? "two" : "cut"}`} title={i.reason}>
+            <span className={`branch-why ${i.tone === "bad" ? "lines-2" : "cut"}`} title={i.reason}>
               {i.tone !== "off" ? <Dot tone={i.tone} /> : null}
               {i.reason}
             </span>
