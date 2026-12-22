@@ -1579,6 +1579,7 @@ button.chip:hover:not(:disabled) {
 }
 
 .node.add {
+  grid-template-columns: auto;
   place-content: center;
   padding: 0;
   background: none;
